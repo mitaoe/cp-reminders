@@ -13,10 +13,10 @@
     "contract": "node scripts/render-contract.ts"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.8.4",
-    "@types/node": "^26.6.6",
+    "@cloudflare/vitest-plugin": "^1.10.2",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.1",
-    "wrangler": "^4.164.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.170.0"
   }
 }
