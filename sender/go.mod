@@ -1,6 +1,6 @@
 module cp-reminders/sender
 
-go 1.27.0
+go 1.27.5
 
 require (
 	filippo.io/age v1.4.0
