@@ -87,34 +87,32 @@ func TestSealWritesAPostQuantumHeader(t *testing.T) {
 	}
 }
 
-func TestNewVaultAcceptsAClassicIdentity(t *testing.T) {
-	v, err := NewVault(classicIdentity(t))
-	if err != nil {
-		t.Fatalf("NewVault: %v", err)
+func TestNewVaultRefusesAClassicIdentity(t *testing.T) {
+	valid := classicIdentity(t)
+	inputs := map[string]string{
+		"valid classic":                 valid,
+		"valid classic with whitespace": "\t" + valid + "\r\n",
+		"fake classic":                  "AGE-SECRET-KEY-1NOTAREALKEYBUTSECRETLOOKING",
 	}
-	if !strings.HasPrefix(v.Recipient(), "age1") || strings.HasPrefix(v.Recipient(), "age1pq1") {
-		t.Errorf("Recipient: got %.10q", v.Recipient())
-	}
-	dir := t.TempDir()
-	plain := filepath.Join(dir, "p")
-	sealed := filepath.Join(dir, "s.age")
-	restored := filepath.Join(dir, "r")
-	writeFile(t, plain, "classic data")
-	if err := v.Seal(sealed, plain); err != nil {
-		t.Fatalf("Seal: %v", err)
-	}
-	if line := sealedHeaderLine(t, sealed); !strings.HasPrefix(line, "-> X25519 ") {
-		t.Errorf("recipient line: got %.30q", line)
-	}
-	if err := v.Unseal(restored, sealed); err != nil {
-		t.Fatalf("Unseal: %v", err)
-	}
-	got, err := os.ReadFile(restored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "classic data" {
-		t.Errorf("round trip: got %q", got)
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			v, err := NewVault(input)
+			if err == nil {
+				t.Fatalf("NewVault accepted %q", name)
+			}
+			if v != nil {
+				t.Error("NewVault returned a vault with an error")
+			}
+			if !errors.Is(err, errClassicIdentity) {
+				t.Fatalf("got %v, want errClassicIdentity", err)
+			}
+			text := err.Error()
+			for _, leak := range []string{"NOTAREAL", "X25519", strings.TrimSpace(input)[:24]} {
+				if strings.Contains(text, leak) {
+					t.Errorf("error %q contains %q", text, leak)
+				}
+			}
+		})
 	}
 }
 
@@ -130,7 +128,6 @@ func TestNewVaultRejectsInvalidIdentityWithoutEchoingIt(t *testing.T) {
 	inputs := map[string]string{
 		"empty":                "",
 		"fake post-quantum":    "AGE-SECRET-KEY-PQ-1NOTAREALKEYBUTSECRETLOOKING",
-		"fake classic":         "AGE-SECRET-KEY-1NOTAREALKEYBUTSECRETLOOKING",
 		"lowercase":            strings.ToLower(identity),
 		"recipient":            recipient,
 		"trailing text":        identity + " extra",
@@ -169,9 +166,6 @@ func TestNewVaultTrimsWhitespace(t *testing.T) {
 	}
 	if _, err := NewVault("  " + identity + "\r\n"); err != nil {
 		t.Errorf("NewVault with surrounding whitespace: %v", err)
-	}
-	if _, err := NewVault("\t" + classicIdentity(t) + "\n"); err != nil {
-		t.Errorf("NewVault with a classic identity and surrounding whitespace: %v", err)
 	}
 }
 

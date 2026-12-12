@@ -15,16 +15,13 @@ const (
 	classicIdentityPrefix     = "AGE-SECRET-KEY-1"
 )
 
-var errInvalidIdentity = errors.New("invalid age identity")
-
-type publicKey interface {
-	age.Recipient
-	fmt.Stringer
-}
+var (
+	errInvalidIdentity = errors.New("invalid age identity")
+	errClassicIdentity = errors.New("age identity is not post-quantum; create one with wa keygen")
+)
 
 type Vault struct {
-	id        age.Identity
-	recipient publicKey
+	id *age.HybridIdentity
 }
 
 func GenerateIdentity() (identity, recipient string, err error) {
@@ -37,25 +34,21 @@ func GenerateIdentity() (identity, recipient string, err error) {
 
 func NewVault(identity string) (*Vault, error) {
 	identity = strings.TrimSpace(identity)
-	switch {
-	case strings.HasPrefix(identity, postQuantumIdentityPrefix):
-		id, err := age.ParseHybridIdentity(identity)
-		if err != nil {
-			return nil, errInvalidIdentity
-		}
-		return &Vault{id: id, recipient: id.Recipient()}, nil
-	case strings.HasPrefix(identity, classicIdentityPrefix):
-		id, err := age.ParseX25519Identity(identity)
-		if err != nil {
-			return nil, errInvalidIdentity
-		}
-		return &Vault{id: id, recipient: id.Recipient()}, nil
+	if strings.HasPrefix(identity, classicIdentityPrefix) {
+		return nil, errClassicIdentity
 	}
-	return nil, errInvalidIdentity
+	if !strings.HasPrefix(identity, postQuantumIdentityPrefix) {
+		return nil, errInvalidIdentity
+	}
+	id, err := age.ParseHybridIdentity(identity)
+	if err != nil {
+		return nil, errInvalidIdentity
+	}
+	return &Vault{id: id}, nil
 }
 
 func (v *Vault) Recipient() string {
-	return v.recipient.String()
+	return v.id.Recipient().String()
 }
 
 func (v *Vault) Seal(dst, src string) error {
@@ -65,7 +58,7 @@ func (v *Vault) Seal(dst, src string) error {
 	}
 	defer in.Close()
 	err = writeAtomic(dst, func(w io.Writer) error {
-		enc, err := age.Encrypt(w, v.recipient)
+		enc, err := age.Encrypt(w, v.id.Recipient())
 		if err != nil {
 			return err
 		}

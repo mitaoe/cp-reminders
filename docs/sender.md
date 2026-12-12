@@ -21,7 +21,7 @@ Exit codes: `0` on success, including an empty outbox; `1` on any failure; `2` o
 
 | Variable | Commands | Meaning |
 |---|---|---|
-| `AGE_IDENTITY` | pair, groups, drain | The post-quantum age identity that encrypts and decrypts `session.db.age`; a classic X25519 identity (`AGE-SECRET-KEY-1…`) is also accepted. Surrounding whitespace is ignored; the value is never printed, including in parse errors. |
+| `AGE_IDENTITY` | pair, groups, drain | The post-quantum age identity (`AGE-SECRET-KEY-PQ-1…`) that encrypts and decrypts `session.db.age`. A classic X25519 identity (`AGE-SECRET-KEY-1…`) is refused, recognised by its prefix and never parsed. Surrounding whitespace is ignored; the value is never printed, including in parse errors. |
 | `ANNOUNCE_JID` | drain | The only chat the sender may post to: a group JID such as `120363…@g.us`, found with `wa groups`. |
 | `WORKER_URL` | drain | Base URL of the Worker; the sender calls `/outbox/claim` and `/outbox/ack`. |
 | `SENDER_TOKEN` | drain | Bearer token for `/outbox/*`. |
@@ -31,7 +31,7 @@ Exit codes: `0` on success, including an empty outbox; `1` on any failure; `2` o
 
 | File | Content |
 |---|---|
-| `session.db.age` | The whatsmeow SQLite store, encrypted to the public key of `AGE_IDENTITY`, so one secret both reads and writes it. Its second line is plain text and names the recipient type, `mlkem768x25519` for a post-quantum key, so the type can be checked without the key. Replaced atomically on every save. |
+| `session.db.age` | The whatsmeow SQLite store, encrypted to the public key of `AGE_IDENTITY`, so one secret both reads and writes it. Its second line is plain text and names the recipient type, `mlkem768x25519`, so the type can be checked without the key. Replaced atomically on every save. |
 | `sent.json` | The last 500 delivered reminders as `{key, sentAt, messageId}`, written after every send. |
 
 While a command runs, the decrypted database lives in a private temporary directory (`cp-reminders-wa-*`), which is removed on every exit path. Signal keys rotate on every connection, so once a session has been opened, every exit that disconnects re-encrypts it; only a failed pairing writes nothing.
@@ -159,6 +159,7 @@ Use the candidate whose `community` is the right community and whose line shows 
 |---|---|---|
 | `no session in state directory; run wa pair first` | Branch `state` is empty or not checked out at `--state`. | Check the path, or pair. |
 | `AGE_IDENTITY: invalid age identity`, `unseal …: identity did not match any of the recipients` | Wrong or truncated secret, or a session encrypted with another key. | Fix the secret, or pair again with the current key. |
+| `AGE_IDENTITY: age identity is not post-quantum; create one with wa keygen` | The secret holds a classic X25519 key (`AGE-SECRET-KEY-1…`), for example an old password-manager entry or a key made by `age-keygen -pq=false`. | Create a post-quantum key with `wa keygen` and rotate it as in [Pairing](#pairing). |
 | `whatsapp: logged out (reason: …)` | The device was removed on the phone, the phone went unused for 14 days, or WhatsApp revoked the session. | Pair again with `--force`. Claimed rows are acknowledged as `failed`; later runs retry them while attempts remain and their deadline has not passed. |
 | `session is not paired` | The store holds no device; whatsmeow deletes it on `device_removed`. | Pair again. |
 | `whatsapp: stream replaced …` | Another process used the same session, such as a local `wa groups` during a run. | Make sure only the workflow uses the session. |
@@ -202,4 +203,4 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C sender build ./cmd/wa
 - **Shutdown.** `Disconnect()` stops the websocket and waits up to 5 seconds for the handler queue loop to end, but not for the work it started: the loop runs each incoming node's handler in its own goroutine and leaves it running when the connection closes, and several notification handlers, such as app state sync after a `server_sync` notification, start goroutines of their own. These keep using the store after `Disconnect()` returns ([client.go](https://github.com/tulir/whatsmeow/blob/main/client.go), [notification.go](https://github.com/tulir/whatsmeow/blob/main/notification.go)). The [shutdown](#shutdown) order depends on this.
 - **App state sync after disconnecting.** When `FetchAppState` fails with `ErrIQDisconnected` or `ErrNotConnected`, the `server_sync` notification handler logs at debug level and stops syncing the remaining collections; other failures are logged as errors ([notification.go](https://github.com/tulir/whatsmeow/blob/main/notification.go), `handleAppStateNotification`).
 - **Sending.** `SendMessage` returns a `SendResponse` whose `ID` is the message ID stored in `sent.json` and sent in the acknowledgement ([SendMessage](https://pkg.go.dev/go.mau.fi/whatsmeow#Client.SendMessage)).
-- **Encryption.** [filippo.io/age](https://pkg.go.dev/filippo.io/age): the `Encrypt` writer must be closed to flush the last chunk. A file is encrypted to one kind of recipient, since age refuses to mix post-quantum and classic recipients in one file, so the vault seals only to the recipient of its own identity. The parse errors of age's identity functions can contain characters of the key, so the vault reports the fixed error `invalid age identity` for every unparsable value. Encrypted files are written to a temporary file in the same directory and renamed, so a crash never leaves a truncated `session.db.age`.
+- **Encryption.** [filippo.io/age](https://pkg.go.dev/filippo.io/age): the `Encrypt` writer must be closed to flush the last chunk. The vault holds a hybrid identity (`age.ParseHybridIdentity`) and seals only to its recipient, so every sealed file has a post-quantum recipient. A value with the classic prefix is refused without being parsed, since a classic key would seal the session to a key that a quantum computer could break. The parse errors of age's identity functions can contain characters of the key, so the vault reports the fixed error `invalid age identity` for every other unparsable value. Encrypted files are written to a temporary file in the same directory and renamed, so a crash never leaves a truncated `session.db.age`.

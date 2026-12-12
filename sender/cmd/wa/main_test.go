@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	signallog "go.mau.fi/libsignal/logger"
 	"go.mau.fi/whatsmeow/types"
 
@@ -166,19 +167,32 @@ func TestDrainRequiresStateFlag(t *testing.T) {
 }
 
 func TestDrainRejectsBadConfigBeforeClaim(t *testing.T) {
-	for name, extra := range map[string]map[string]string{
-		"bad jid":                   {envAnnounceJID: "919999999999@s.whatsapp.net"},
-		"bad identity":              {envIdentity: "AGE-SECRET-KEY-1BOGUS"},
-		"bad post-quantum identity": {envIdentity: "AGE-SECRET-KEY-PQ-1BOGUS"},
+	classic, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		extra map[string]string
+		want  string
+	}{
+		"bad jid":                   {map[string]string{envAnnounceJID: "919999999999@s.whatsapp.net"}, ""},
+		"bad classic identity":      {map[string]string{envIdentity: "AGE-SECRET-KEY-1BOGUS"}, "post-quantum"},
+		"valid classic identity":    {map[string]string{envIdentity: classic.String()}, "post-quantum"},
+		"bad post-quantum identity": {map[string]string{envIdentity: "AGE-SECRET-KEY-PQ-1BOGUS"}, "invalid age identity"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeWorker(t)
-			err := run(context.Background(), []string{"drain", "--state", t.TempDir()}, f.env(t, extra), io.Discard)
+			err := run(context.Background(), []string{"drain", "--state", t.TempDir()}, f.env(t, tc.extra), io.Discard)
 			if err == nil {
 				t.Fatal("drain succeeded")
 			}
-			if strings.Contains(err.Error(), "BOGUS") {
-				t.Errorf("error leaks identity: %v", err)
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", err, tc.want)
+			}
+			for _, leak := range []string{"BOGUS", classic.String()[:24]} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("error leaks identity: %v", err)
+				}
 			}
 			if f.claims != 0 {
 				t.Error("claimed despite bad config")
