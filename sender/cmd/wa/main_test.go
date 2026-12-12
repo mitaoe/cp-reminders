@@ -63,14 +63,27 @@ func TestKeygenPrintsUsableIdentityAndRecipient(t *testing.T) {
 	if err := run(context.Background(), []string{"keygen"}, envMap(nil), &out); err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines, want 3", len(lines))
+	}
 	var identity, recipient string
-	for _, line := range strings.Split(out.String(), "\n") {
+	for _, line := range lines {
+		if line == "" {
+			t.Errorf("empty line in output")
+		}
 		if r, ok := strings.CutPrefix(line, "# public key: "); ok {
 			recipient = r
 		}
-		if strings.HasPrefix(line, "AGE-SECRET-KEY-1") {
+		if strings.HasPrefix(line, "AGE-SECRET-KEY-PQ-1") {
 			identity = line
 		}
+	}
+	if !strings.HasPrefix(lines[0], "# created: ") {
+		t.Errorf("first line: got %q", lines[0])
+	}
+	if !strings.HasPrefix(recipient, "age1pq1") {
+		t.Errorf("recipient prefix: got %.10q", recipient)
 	}
 	v, err := state.NewVault(identity)
 	if err != nil {
@@ -154,8 +167,9 @@ func TestDrainRequiresStateFlag(t *testing.T) {
 
 func TestDrainRejectsBadConfigBeforeClaim(t *testing.T) {
 	for name, extra := range map[string]map[string]string{
-		"bad jid":      {envAnnounceJID: "919999999999@s.whatsapp.net"},
-		"bad identity": {envIdentity: "AGE-SECRET-KEY-1BOGUS"},
+		"bad jid":                   {envAnnounceJID: "919999999999@s.whatsapp.net"},
+		"bad identity":              {envIdentity: "AGE-SECRET-KEY-1BOGUS"},
+		"bad post-quantum identity": {envIdentity: "AGE-SECRET-KEY-PQ-1BOGUS"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeWorker(t)

@@ -8,7 +8,7 @@ Run from the repository root as `go -C sender run ./cmd/wa <command>`; a relativ
 
 | Command | Behaviour | Connects to WhatsApp |
 |---|---|---|
-| `wa keygen` | Prints a new age identity (`AGE-SECRET-KEY-1…`) and its public key. | No |
+| `wa keygen` | Prints a post-quantum age identity (`AGE-SECRET-KEY-PQ-1…`, hybrid ML-KEM-768 and X25519) and its public key (`age1pq1…`). | No |
 | `wa pair --state DIR [--phone 91XXXXXXXXXX] [--force]` | Links a new device, by QR code or, with `--phone`, by an 8-character pairing code. Waits for the first login, stays connected 10 s, disconnects and writes `DIR/session.db.age`. Refuses to replace an existing session without `--force`. | Yes |
 | `wa groups --state DIR` | Lists joined groups with their community flags and our admin status, marks every community Announcements group with an `ANNOUNCEMENTS CANDIDATE:` line, and saves the session. | Yes |
 | `wa drain --state DIR [--jitter 90s] [--dry-run]` | One claim, deliver and acknowledge cycle ([Drain](#drain)). | Only when something is pending |
@@ -21,7 +21,7 @@ Exit codes: `0` on success, including an empty outbox; `1` on any failure; `2` o
 
 | Variable | Commands | Meaning |
 |---|---|---|
-| `AGE_IDENTITY` | pair, groups, drain | The age X25519 identity that encrypts and decrypts `session.db.age`. Surrounding whitespace is ignored; the value is never printed, including in parse errors. |
+| `AGE_IDENTITY` | pair, groups, drain | The post-quantum age identity that encrypts and decrypts `session.db.age`; a classic X25519 identity (`AGE-SECRET-KEY-1…`) is also accepted. Surrounding whitespace is ignored; the value is never printed, including in parse errors. |
 | `ANNOUNCE_JID` | drain | The only chat the sender may post to: a group JID such as `120363…@g.us`, found with `wa groups`. |
 | `WORKER_URL` | drain | Base URL of the Worker; the sender calls `/outbox/claim` and `/outbox/ack`. |
 | `SENDER_TOKEN` | drain | Bearer token for `/outbox/*`. |
@@ -31,7 +31,7 @@ Exit codes: `0` on success, including an empty outbox; `1` on any failure; `2` o
 
 | File | Content |
 |---|---|
-| `session.db.age` | The whatsmeow SQLite store, encrypted to the public key of `AGE_IDENTITY`, so one secret both reads and writes it. Replaced atomically on every save. |
+| `session.db.age` | The whatsmeow SQLite store, encrypted to the public key of `AGE_IDENTITY`, so one secret both reads and writes it. Its second line is plain text and names the recipient type, `mlkem768x25519` for a post-quantum key, so the type can be checked without the key. Replaced atomically on every save. |
 | `sent.json` | The last 500 delivered reminders as `{key, sentAt, messageId}`, written after every send. |
 
 While a command runs, the decrypted database lives in a private temporary directory (`cp-reminders-wa-*`), which is removed on every exit path. Signal keys rotate on every connection, so once a session has been opened, every exit that disconnects re-encrypts it; only a failed pairing writes nothing.
@@ -130,7 +130,7 @@ Not covered: phone numbers written with spaces or dashes, which neither whatsmeo
 
 The paired number must be an admin of the community so that it can post in Announcements, and its phone must open WhatsApp at least every 14 days: linked devices are logged out after 14 days without the phone being used ([WhatsApp FAQ](https://faq.whatsapp.com/378279804439436/)).
 
-1. Create the key once with `go -C sender run ./cmd/wa keygen`. Store the `AGE-SECRET-KEY-1…` line as the secret `AGE_IDENTITY` of the deployment repository (`gh secret set AGE_IDENTITY --repo adityakotkar47/cp-reminders`) and in a password manager; never commit it.
+1. Create the key once with `go -C sender run ./cmd/wa keygen`. Store the `AGE-SECRET-KEY-PQ-1…` line as the secret `AGE_IDENTITY` of the deployment repository (`gh secret set AGE_IDENTITY --repo adityakotkar47/cp-reminders`) and in a password manager; never commit it.
 2. Put it in the shell without writing it to history:
    - bash: `read -rs AGE_IDENTITY && export AGE_IDENTITY`
    - PowerShell 7: `$env:AGE_IDENTITY = Read-Host -MaskInput AGE_IDENTITY`
@@ -158,7 +158,7 @@ Use the candidate whose `community` is the right community and whose line shows 
 | Message | Cause | Fix |
 |---|---|---|
 | `no session in state directory; run wa pair first` | Branch `state` is empty or not checked out at `--state`. | Check the path, or pair. |
-| `AGE_IDENTITY: invalid age X25519 identity`, `unseal …: no identity matched` | Wrong or truncated secret, or a session encrypted with another key. | Fix the secret, or pair again with the current key. |
+| `AGE_IDENTITY: invalid age identity`, `unseal …: identity did not match any of the recipients` | Wrong or truncated secret, or a session encrypted with another key. | Fix the secret, or pair again with the current key. |
 | `whatsapp: logged out (reason: …)` | The device was removed on the phone, the phone went unused for 14 days, or WhatsApp revoked the session. | Pair again with `--force`. Claimed rows are acknowledged as `failed`; later runs retry them while attempts remain and their deadline has not passed. |
 | `session is not paired` | The store holds no device; whatsmeow deletes it on `device_removed`. | Pair again. |
 | `whatsapp: stream replaced …` | Another process used the same session, such as a local `wa groups` during a run. | Make sure only the workflow uses the session. |
@@ -202,4 +202,4 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C sender build ./cmd/wa
 - **Shutdown.** `Disconnect()` stops the websocket and waits up to 5 seconds for the handler queue loop to end, but not for the work it started: the loop runs each incoming node's handler in its own goroutine and leaves it running when the connection closes, and several notification handlers, such as app state sync after a `server_sync` notification, start goroutines of their own. These keep using the store after `Disconnect()` returns ([client.go](https://github.com/tulir/whatsmeow/blob/main/client.go), [notification.go](https://github.com/tulir/whatsmeow/blob/main/notification.go)). The [shutdown](#shutdown) order depends on this.
 - **App state sync after disconnecting.** When `FetchAppState` fails with `ErrIQDisconnected` or `ErrNotConnected`, the `server_sync` notification handler logs at debug level and stops syncing the remaining collections; other failures are logged as errors ([notification.go](https://github.com/tulir/whatsmeow/blob/main/notification.go), `handleAppStateNotification`).
 - **Sending.** `SendMessage` returns a `SendResponse` whose `ID` is the message ID stored in `sent.json` and sent in the acknowledgement ([SendMessage](https://pkg.go.dev/go.mau.fi/whatsmeow#Client.SendMessage)).
-- **Encryption.** [filippo.io/age](https://pkg.go.dev/filippo.io/age): the `Encrypt` writer must be closed to flush the last chunk. Encrypted files are written to a temporary file in the same directory and renamed, so a crash never leaves a truncated `session.db.age`.
+- **Encryption.** [filippo.io/age](https://pkg.go.dev/filippo.io/age): the `Encrypt` writer must be closed to flush the last chunk. A file is encrypted to one kind of recipient, since age refuses to mix post-quantum and classic recipients in one file, so the vault seals only to the recipient of its own identity. The parse errors of age's identity functions can contain characters of the key, so the vault reports the fixed error `invalid age identity` for every unparsable value. Encrypted files are written to a temporary file in the same directory and renamed, so a crash never leaves a truncated `session.db.age`.

@@ -164,7 +164,7 @@ A row holds the latest state, not a history of every transition: a reminder that
 
 | File | Content |
 |---|---|
-| `session.db.age` | The WhatsApp login: the whatsmeow SQLite store, encrypted with age. The decryption key is the secret `AGE_IDENTITY`, never stored in a repository, so the file is unreadable without it. Each run decrypts it, connects, and commits the re-encrypted file, because the keys inside change on every connection. |
+| `session.db.age` | The WhatsApp login: the whatsmeow SQLite store, encrypted with age to a post-quantum key (hybrid ML-KEM-768 and X25519). The decryption key is the post-quantum age identity in the secret `AGE_IDENTITY`, never stored in a repository, so the file is unreadable without it. Each run decrypts it, connects, and commits the re-encrypted file, because the keys inside change on every connection. |
 | `sent.json` | The last 500 reminders this sender delivered: `{key, sentAt, messageId}`. Not secret. The daily limit is counted from it. |
 
 ### Shared test data (`testdata/`)
@@ -186,7 +186,7 @@ Both are described in [reminder-format.md](reminder-format.md#shared-test-data).
 | Worker | `ADMIN_TOKEN` | `GET /preview`, `PUT /tips`, `DELETE /tips` |
 | Worker and deployment repository | `SENDER_TOKEN` | `/outbox/claim`, `/outbox/ack` |
 | Deployment repository | `WORKER_URL` | Base URL of the Worker |
-| Deployment repository | `AGE_IDENTITY` | Decrypts and encrypts the session |
+| Deployment repository | `AGE_IDENTITY` | Post-quantum age identity (ML-KEM-768 and X25519 hybrid) that decrypts and encrypts the session |
 | Deployment repository | `ANNOUNCE_JID` | The only chat the sender may post to |
 | Deployment repository | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `deploy.yml`: an API token from Cloudflare's "Edit Cloudflare Workers" template with D1 Edit added, and the account ID |
 

@@ -2,10 +2,13 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 )
 
 func newTestVault(t *testing.T) *Vault {
@@ -21,16 +24,45 @@ func newTestVault(t *testing.T) *Vault {
 	return v
 }
 
+func classicIdentity(t *testing.T) string {
+	t.Helper()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("GenerateX25519Identity: %v", err)
+	}
+	return id.String()
+}
+
+func sealedHeaderLine(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitN(string(data), "\n", 3)
+	if len(lines) < 3 || lines[0] != "age-encryption.org/v1" {
+		t.Fatalf("not an age file: %.40q", data)
+	}
+	return lines[1]
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGenerateIdentity(t *testing.T) {
 	identity, recipient, err := GenerateIdentity()
 	if err != nil {
 		t.Fatalf("GenerateIdentity: %v", err)
 	}
-	if !strings.HasPrefix(identity, "AGE-SECRET-KEY-1") {
-		t.Errorf("identity prefix: got %.16q", identity)
+	if !strings.HasPrefix(identity, "AGE-SECRET-KEY-PQ-1") {
+		t.Errorf("identity prefix: got %.20q", identity)
 	}
-	if !strings.HasPrefix(recipient, "age1") {
-		t.Errorf("recipient prefix: got %q", recipient)
+	if !strings.HasPrefix(recipient, "age1pq1") {
+		t.Errorf("recipient prefix: got %.10q", recipient)
 	}
 	v, err := NewVault(identity)
 	if err != nil {
@@ -41,17 +73,92 @@ func TestGenerateIdentity(t *testing.T) {
 	}
 }
 
+func TestSealWritesAPostQuantumHeader(t *testing.T) {
+	v := newTestVault(t)
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "p")
+	sealed := filepath.Join(dir, "s.age")
+	writeFile(t, plain, "data")
+	if err := v.Seal(sealed, plain); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if line := sealedHeaderLine(t, sealed); !strings.HasPrefix(line, "-> mlkem768x25519 ") {
+		t.Errorf("recipient line: got %.30q", line)
+	}
+}
+
+func TestNewVaultAcceptsAClassicIdentity(t *testing.T) {
+	v, err := NewVault(classicIdentity(t))
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+	if !strings.HasPrefix(v.Recipient(), "age1") || strings.HasPrefix(v.Recipient(), "age1pq1") {
+		t.Errorf("Recipient: got %.10q", v.Recipient())
+	}
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "p")
+	sealed := filepath.Join(dir, "s.age")
+	restored := filepath.Join(dir, "r")
+	writeFile(t, plain, "classic data")
+	if err := v.Seal(sealed, plain); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if line := sealedHeaderLine(t, sealed); !strings.HasPrefix(line, "-> X25519 ") {
+		t.Errorf("recipient line: got %.30q", line)
+	}
+	if err := v.Unseal(restored, sealed); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	got, err := os.ReadFile(restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "classic data" {
+		t.Errorf("round trip: got %q", got)
+	}
+}
+
 func TestNewVaultRejectsInvalidIdentityWithoutEchoingIt(t *testing.T) {
-	secret := "AGE-SECRET-KEY-1NOTAREALKEYBUTSECRETLOOKING"
-	_, err := NewVault(secret)
-	if err == nil {
-		t.Fatal("expected error for invalid identity")
+	identity, recipient, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(err.Error(), "NOTAREALKEY") {
-		t.Errorf("error leaks identity material: %v", err)
+	other, _, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := NewVault(""); err == nil {
-		t.Error("expected error for empty identity")
+	inputs := map[string]string{
+		"empty":                "",
+		"fake post-quantum":    "AGE-SECRET-KEY-PQ-1NOTAREALKEYBUTSECRETLOOKING",
+		"fake classic":         "AGE-SECRET-KEY-1NOTAREALKEYBUTSECRETLOOKING",
+		"lowercase":            strings.ToLower(identity),
+		"recipient":            recipient,
+		"trailing text":        identity + " extra",
+		"two lines":            identity + "\n" + other,
+		"classic as lowercase": strings.ToLower(classicIdentity(t)),
+	}
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			v, err := NewVault(input)
+			if err == nil {
+				t.Fatalf("NewVault accepted %q", name)
+			}
+			if v != nil {
+				t.Error("NewVault returned a vault with an error")
+			}
+			if !errors.Is(err, errInvalidIdentity) {
+				t.Fatalf("got %v, want errInvalidIdentity", err)
+			}
+			text := err.Error()
+			for _, leak := range []string{"NOTAREAL", "s[", "X25519"} {
+				if strings.Contains(text, leak) {
+					t.Errorf("error %q contains %q", text, leak)
+				}
+			}
+			if len(input) > 24 && strings.Contains(text, input[:24]) {
+				t.Errorf("error %q contains the start of the input", text)
+			}
+		})
 	}
 }
 
@@ -62,6 +169,9 @@ func TestNewVaultTrimsWhitespace(t *testing.T) {
 	}
 	if _, err := NewVault("  " + identity + "\r\n"); err != nil {
 		t.Errorf("NewVault with surrounding whitespace: %v", err)
+	}
+	if _, err := NewVault("\t" + classicIdentity(t) + "\n"); err != nil {
+		t.Errorf("NewVault with a classic identity and surrounding whitespace: %v", err)
 	}
 }
 
@@ -103,12 +213,8 @@ func TestSealReplacesExistingFileAndLeavesNoTemp(t *testing.T) {
 	dir := t.TempDir()
 	plain := filepath.Join(dir, "p")
 	sealed := filepath.Join(dir, "s.age")
-	if err := os.WriteFile(sealed, []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(plain, []byte("new"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, sealed, "old")
+	writeFile(t, plain, "new")
 	if err := v.Seal(sealed, plain); err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
@@ -130,9 +236,7 @@ func TestUnsealWithWrongIdentityFails(t *testing.T) {
 	dir := t.TempDir()
 	plain := filepath.Join(dir, "p")
 	sealed := filepath.Join(dir, "s.age")
-	if err := os.WriteFile(plain, []byte("data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, plain, "data")
 	if err := a.Seal(sealed, plain); err != nil {
 		t.Fatal(err)
 	}
