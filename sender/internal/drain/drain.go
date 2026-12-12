@@ -36,6 +36,7 @@ type Group struct {
 type Session interface {
 	Group(ctx context.Context, jid string) (Group, error)
 	SendText(ctx context.Context, jid, text string) (messageID string, err error)
+	Online(ctx context.Context) error
 	Close() error
 }
 
@@ -53,6 +54,7 @@ type Drainer struct {
 	Ledger       Ledger
 	Target       string
 	DryRun       bool
+	Presence     bool
 	Jitter       time.Duration
 	Out          io.Writer
 	Summary      io.Writer
@@ -151,6 +153,11 @@ func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []ou
 	if err := d.checkTarget(ctx, sess); err != nil {
 		failFrom(0, err)
 		return err
+	}
+	if d.Presence && !d.DryRun {
+		if err := sess.Online(ctx); err != nil {
+			d.logf("presence skipped: %v", err)
+		}
 	}
 	for n, i := range pending {
 		it := items[i]

@@ -11,7 +11,7 @@ Run from the repository root as `go -C sender run ./cmd/wa <command>`; a relativ
 | `wa keygen` | Prints a post-quantum age identity (`AGE-SECRET-KEY-PQ-1…`, hybrid ML-KEM-768 and X25519) and its public key (`age1pq1…`). | No |
 | `wa pair --state DIR [--phone 91XXXXXXXXXX] [--force]` | Links a new device, by QR code or, with `--phone`, by an 8-character pairing code. Waits for the first login, stays connected 10 s, disconnects and writes `DIR/session.db.age`. Refuses to replace an existing session without `--force`. | Yes |
 | `wa groups --state DIR` | Lists joined groups with their community flags and our admin status, marks every community Announcements group with an `ANNOUNCEMENTS CANDIDATE:` line, and saves the session. | Yes |
-| `wa drain --state DIR [--jitter 90s] [--dry-run]` | One claim, deliver and acknowledge cycle ([Drain](#drain)). | Only when something is pending |
+| `wa drain --state DIR [--jitter 90s] [--presence] [--dry-run]` | One claim, deliver and acknowledge cycle ([Drain](#drain)). | Only when something is pending |
 
 Shared flags: `--log-level` (whatsmeow and libsignal log level, `WARN` by default) and `--connect-timeout` (60 s). `drain` and `groups` take `--timeout` for the whole run (4 minutes and 90 seconds); `pair` allows 5 minutes.
 
@@ -26,6 +26,8 @@ Exit codes: `0` on success, including an empty outbox; `1` on any failure; `2` o
 | `WORKER_URL` | drain | Base URL of the Worker; the sender calls `/outbox/claim` and `/outbox/ack`. |
 | `SENDER_TOKEN` | drain | Bearer token for `/outbox/*`. |
 | `GITHUB_STEP_SUMMARY` | drain | Set by GitHub Actions. On failure the sender appends every unsent reminder that passed validation to it, in a fenced block ready to paste. |
+
+`send.yml` also reads the repository variable `SEND_PRESENCE`, a variable and not a secret, and passes `--presence` to `wa drain` only when its value is `true`; any other value, or none, leaves the flag off. It is set with `gh variable set SEND_PRESENCE --body true --repo adityakotkar47/cp-reminders` and switched off by deleting it or setting another value, without a commit.
 
 ## State directory
 
@@ -45,9 +47,9 @@ While a command runs, the decrypted database lives in a private temporary direct
 5. Items whose key is already in `sent.json` are acknowledged as `sent` with the stored message ID and not sent again.
 6. Apply the daily limit: at most 8 messages in any 24 hours, counted from `sent.json` ([content checks](#content-checks)). Pending items beyond it are acknowledged as `failed` ("daily limit") and the run fails. If nothing is left to send, WhatsApp is not contacted.
 7. Wait a random time between 0 and `--jitter`, decrypt the session, connect and wait for login.
-8. Check the target with `GetGroupInfo(ANNOUNCE_JID)`: it must be a community's default subgroup (`IsDefaultSubGroup`), and the sender must be admin or super admin, matched by phone-number JID or LID, ignoring device parts.
+8. Check the target with `GetGroupInfo(ANNOUNCE_JID)`: it must be a community's default subgroup (`IsDefaultSubGroup`), and the sender must be admin or super admin, matched by phone-number JID or LID, ignoring device parts. With `--presence` and without `--dry-run`, announce the sender as available once, straight after the check and before the first message ([presence](#library-behaviour-the-code-depends-on)).
 9. Send each pending item as a plain text message (`waE2E.Message{Conversation: …}`), which carries no link preview, and record it in `sent.json` straight away. The first send error or `sent.json` write error stops sending; the remaining items are reported as `failed` ("not attempted").
-10. Disconnect and encrypt a snapshot of the session, so the rotated keys are saved even if the acknowledgement hangs. The decrypted store stays open ([shutdown](#shutdown)).
+10. Announce the sender as unavailable if the available announcement succeeded, disconnect and encrypt a snapshot of the session, so the rotated keys are saved even if the acknowledgement hangs. The decrypted store stays open ([shutdown](#shutdown)).
 11. `POST /outbox/ack {claimId, results}`, retrying network errors, 5xx and 429 up to 3 attempts with 1 s and 2 s backoff, within its own 60-second budget.
 12. Release the session, whatever the result of the run: save it unless the most recent save succeeded, then close the store and remove the decrypted copy.
 
@@ -62,6 +64,8 @@ Each claimed item is acknowledged with one of three statuses:
 | `failed` | Valid, but not delivered: daily limit, connection or target failure, send error, not attempted. | Queues the row again while attempts remain, otherwise marks it `failed`. Each claim uses one of the 3 attempts. |
 
 `--dry-run` claims, connects, checks the target and prints the texts; it does not send, write `sent.json` or acknowledge, so the claimed rows return to the queue when their 10-minute lease expires.
+
+`--presence` is off by default. A failed announcement, including a missing push name, is logged as `presence skipped: …` and never fails, delays or skips a send and never changes a result. Dry runs, an empty outbox and the daily limit never announce, since they never reach the send loop or never connect.
 
 Message text appears only in `--dry-run` output and in the failure summary, never in the normal log.
 
@@ -203,4 +207,5 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C sender build ./cmd/wa
 - **Shutdown.** `Disconnect()` stops the websocket and waits up to 5 seconds for the handler queue loop to end, but not for the work it started: the loop runs each incoming node's handler in its own goroutine and leaves it running when the connection closes, and several notification handlers, such as app state sync after a `server_sync` notification, start goroutines of their own. These keep using the store after `Disconnect()` returns ([client.go](https://github.com/tulir/whatsmeow/blob/main/client.go), [notification.go](https://github.com/tulir/whatsmeow/blob/main/notification.go)). The [shutdown](#shutdown) order depends on this.
 - **App state sync after disconnecting.** When `FetchAppState` fails with `ErrIQDisconnected` or `ErrNotConnected`, the `server_sync` notification handler logs at debug level and stops syncing the remaining collections; other failures are logged as errors ([notification.go](https://github.com/tulir/whatsmeow/blob/main/notification.go), `handleAppStateNotification`).
 - **Sending.** `SendMessage` returns a `SendResponse` whose `ID` is the message ID stored in `sent.json` and sent in the acknowledgement ([SendMessage](https://pkg.go.dev/go.mau.fi/whatsmeow#Client.SendMessage)).
+- **Presence.** `SendPresence` returns `ErrNoPushName` before sending anything when the device's store has no push name, and the sender passes that error on unchanged; `Drainer` logs it as `presence skipped: …` and carries on ([SendPresence](https://pkg.go.dev/go.mau.fi/whatsmeow#Client.SendPresence)). With `--presence`, the available announcement is sent once per run, after the target check and before the first message. The unavailable announcement is sent only if the available one succeeded, before `Disconnect()`, with a 5-second limit, and its error is ignored, so it can neither fail nor delay the shutdown.
 - **Encryption.** [filippo.io/age](https://pkg.go.dev/filippo.io/age): the `Encrypt` writer must be closed to flush the last chunk. The vault holds a hybrid identity (`age.ParseHybridIdentity`) and seals only to its recipient, so every sealed file has a post-quantum recipient. A value with the classic prefix is refused without being parsed, since a classic key would seal the session to a key that a quantum computer could break. The parse errors of age's identity functions can contain characters of the key, so the vault reports the fixed error `invalid age identity` for every other unparsable value. Encrypted files are written to a temporary file in the same directory and renamed, so a crash never leaves a truncated `session.db.age`.

@@ -252,7 +252,33 @@ func (s *groupOnlySession) SendText(_ context.Context, _, text string) (string, 
 	return "MSG1", nil
 }
 
+func (s *groupOnlySession) Online(context.Context) error { return nil }
+
 func (s *groupOnlySession) Close() error { return nil }
+
+func TestDrainPresenceFlag(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		want bool
+	}{
+		"default":      {nil, false},
+		"set":          {[]string{"--presence"}, true},
+		"set to true":  {[]string{"--presence=true"}, true},
+		"set to false": {[]string{"--presence=false"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeWorker(t)
+			args := append([]string{"--state", t.TempDir()}, tc.args...)
+			d, _, err := newDrainer(args, f.env(t, nil), io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.Presence != tc.want {
+				t.Errorf("Presence: got %v, want %v", d.Presence, tc.want)
+			}
+		})
+	}
+}
 
 func TestDrainRefusesNonAnnouncementsTarget(t *testing.T) {
 	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: "2026-11-07T14:25:00Z"})

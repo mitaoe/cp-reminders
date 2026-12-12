@@ -14,9 +14,12 @@ import (
 	"cp-reminders/sender/internal/wa"
 )
 
+const unavailableTimeout = 5 * time.Second
+
 type conn struct {
-	sess *state.Session
-	cli  *wa.Client
+	sess   *state.Session
+	cli    *wa.Client
+	online bool
 }
 
 var (
@@ -41,12 +44,25 @@ func dial(ctx context.Context, dir string, v *state.Vault, log waLog.Logger, con
 }
 
 func (c *conn) Close() error {
+	if c.online {
+		ctx, cancel := context.WithTimeout(context.Background(), unavailableTimeout)
+		_ = c.cli.SendPresence(ctx, types.PresenceUnavailable)
+		cancel()
+	}
 	c.cli.Disconnect()
 	return c.sess.Save()
 }
 
 func (c *conn) Release() error {
 	return c.sess.Release()
+}
+
+func (c *conn) Online(ctx context.Context) error {
+	if err := c.cli.SendPresence(ctx, types.PresenceAvailable); err != nil {
+		return err
+	}
+	c.online = true
+	return nil
 }
 
 func (c *conn) Group(ctx context.Context, jid string) (drain.Group, error) {

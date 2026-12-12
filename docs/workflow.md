@@ -42,7 +42,7 @@ What `drain` hands to `persist` is untrusted: the artifact's contents and the ou
 
 1. **Fetch state branch.** Initialises `./state` as a repository on branch `state` and fetches branch `state` with an `http.extraheader` built from `github.token` for that command only. When the branch does not exist yet, `./state` stays an empty orphan branch. The fetched commit is the job output `state-sha`.
 2. **Set up Go** from `sender/go.mod`, with the module cache keyed on `sender/go.sum`.
-3. **Drain the outbox.** `go run ./cmd/wa drain --state "$GITHUB_WORKSPACE/state"` in `sender/`, which is its own module (`cp-reminders/sender`). On failure the sender writes the unsent texts to the job summary, and GitHub emails the owner about the failed run.
+3. **Drain the outbox.** `go run ./cmd/wa drain --state "$GITHUB_WORKSPACE/state"` in `sender/`, which is its own module (`cp-reminders/sender`), with `--presence` added only when the repository variable `SEND_PRESENCE` is exactly `true`. The variable reaches the script through `env:` and is compared in the shell, so its value is never part of the command. On failure the sender writes the unsent texts to the job summary, and GitHub emails the owner about the failed run.
 4. **Detect state changes** (`if: always()`, because the keys rotate even when the drain fails): the job output `changed` is `true` when `session.db.age` or `sent.json` differs from the fetched commit.
 5. **Upload state** when changed: exactly those two files, as artifact `state` kept for one day. The artifact holds the same encrypted session that branch `state` publishes.
 

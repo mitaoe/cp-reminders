@@ -190,7 +190,7 @@ Both are described in [reminder-format.md](reminder-format.md#shared-test-data).
 | Deployment repository | `ANNOUNCE_JID` | The only chat the sender may post to |
 | Deployment repository | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `deploy.yml`: an API token from Cloudflare's "Edit Cloudflare Workers" template with D1 Edit added, and the account ID |
 
-Every token has one purpose and is compared in constant time. The deployment repository also has the variable `BOT_DEPLOYMENT=true`, which enables `send.yml` and `deploy.yml`; `mitaoe/cp-reminders` has no secrets and no such variable. The Worker's `vars.GH_REPO` in `wrangler.jsonc` names the deployment repository. How to create and rotate each secret is in the [README](../README.md#secrets).
+Every token has one purpose and is compared in constant time. The deployment repository also has the variable `BOT_DEPLOYMENT=true`, which enables `send.yml` and `deploy.yml`; `mitaoe/cp-reminders` has no secrets and no such variable. The optional variable `SEND_PRESENCE=true` makes `send.yml` pass `--presence` to the sender. The Worker's `vars.GH_REPO` in `wrangler.jsonc` names the deployment repository. How to create and rotate each secret is in the [README](../README.md#secrets).
 
 ## Interfaces
 
@@ -254,7 +254,7 @@ The README shows it through `https://img.shields.io/endpoint?url=<WORKER_URL>/ba
 
 ### Sender CLI
 
-`wa keygen`, `wa pair`, `wa groups` and `wa drain`, described in [sender.md](sender.md).
+`wa keygen`, `wa pair`, `wa groups` and `wa drain`, described in [sender.md](sender.md). `wa drain --presence` announces the sender as available once per run, after the target check and before the first message, and as unavailable before it disconnects if the first announcement succeeded; a failed announcement never changes a send or a result. `send.yml` passes the flag only when the repository variable `SEND_PRESENCE` is `true`.
 
 ## Flows
 
@@ -289,9 +289,15 @@ sequenceDiagram
     S->>S: refuse texts that are not reminders, apply the daily limit
     S->>S: decrypt session, wait a random 0–90 s
     S->>WA: connect, check the target is Announcements and we are admin
+    opt --presence
+      S->>WA: announce available, once; a failure is logged and ignored
+    end
     loop each item not already in sent.json
       S->>WA: send the text to ANNOUNCE_JID
       S->>S: record it in sent.json
+    end
+    opt available was announced
+      S->>WA: announce unavailable, best effort
     end
     S->>S: disconnect, encrypt and save the session
     S->>W: POST /outbox/ack {claimId, results}

@@ -64,6 +64,15 @@ type fakeSession struct {
 	sent     []string
 	closeErr error
 	nextID   int
+
+	onlineErr   error
+	onlineCalls int
+}
+
+func (s *fakeSession) Online(ctx context.Context) error {
+	s.rec.add("online")
+	s.onlineCalls++
+	return s.onlineErr
 }
 
 func (s *fakeSession) Group(ctx context.Context, jid string) (Group, error) {

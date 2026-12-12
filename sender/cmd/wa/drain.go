@@ -49,6 +49,7 @@ func newDrainer(args []string, getenv func(string) string, out io.Writer) (*drai
 	f := newFlags("drain", out, true)
 	jitter := f.Duration("jitter", 90*time.Second, "random delay before connecting, up to this long")
 	dryRun := f.Bool("dry-run", false, "connect and verify the target, print texts, but do not send, record or ack")
+	presence := f.Bool("presence", false, "announce the sender as available once before sending")
 	timeout := f.Duration("timeout", 4*time.Minute, "limit for the whole run")
 	connectTimeout := f.Duration("connect-timeout", 60*time.Second, "limit for connecting to WhatsApp")
 	if err := f.parse(args); err != nil {
@@ -78,11 +79,12 @@ func newDrainer(args []string, getenv func(string) string, out io.Writer) (*drai
 			}
 			return c, nil
 		},
-		Ledger: ledger,
-		Target: target,
-		DryRun: *dryRun,
-		Jitter: *jitter,
-		Out:    out,
+		Ledger:   ledger,
+		Target:   target,
+		DryRun:   *dryRun,
+		Presence: *presence,
+		Jitter:   *jitter,
+		Out:      out,
 	}
 	if path := getenv(envStepSummary); path != "" {
 		d.Summary = appendFile(path)
