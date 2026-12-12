@@ -290,7 +290,7 @@ sequenceDiagram
     S->>S: decrypt session, wait a random 0–90 s
     S->>WA: connect, check the target is Announcements and we are admin
     opt --presence
-      S->>WA: announce available, once; a failure is logged and ignored
+      S->>WA: announce available once, a failure is logged and ignored
     end
     loop each item not already in sent.json
       S->>WA: send the text to ANNOUNCE_JID
