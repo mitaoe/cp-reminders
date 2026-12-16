@@ -8,11 +8,10 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
-
-	"cp-reminders/sender/internal/state"
 )
 
 func TestWatcherFatalEvents(t *testing.T) {
@@ -229,21 +228,7 @@ func TestTextMessageIsPlainConversationWithoutPreview(t *testing.T) {
 }
 
 func TestNewClientKeepsSentMessagesForRetryReceipts(t *testing.T) {
-	identity, _, err := state.GenerateIdentity()
-	if err != nil {
-		t.Fatalf("GenerateIdentity: %v", err)
-	}
-	vault, err := state.NewVault(identity)
-	if err != nil {
-		t.Fatalf("NewVault: %v", err)
-	}
-	sess, err := state.CreateSession(context.Background(), t.TempDir(), vault, nil)
-	if err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-	t.Cleanup(func() { sess.Discard() })
-
-	c := NewClient(sess.Container.NewDevice(), nil)
+	c := NewClient(&store.Device{}, nil)
 
 	if !c.UseRetryMessageStore {
 		t.Error("UseRetryMessageStore: got false, want true")
