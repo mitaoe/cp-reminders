@@ -54,7 +54,6 @@ type Drainer struct {
 	Ledger       Ledger
 	Target       string
 	DryRun       bool
-	Presence     bool
 	Jitter       time.Duration
 	Out          io.Writer
 	Summary      io.Writer
@@ -154,7 +153,7 @@ func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []ou
 		failFrom(0, err)
 		return err
 	}
-	if d.Presence && !d.DryRun {
+	if !d.DryRun {
 		if err := sess.Online(ctx); err != nil {
 			d.logf("presence skipped: %v", err)
 		}

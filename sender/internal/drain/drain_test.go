@@ -240,7 +240,7 @@ func TestSendsPendingItemsThenClosesThenAcks(t *testing.T) {
 	if err := h.d.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	order := []string{"claim claim-1", "sleep 30s", "dial", "group " + target,
+	order := []string{"claim claim-1", "sleep 30s", "dial", "group " + target, "online",
 		"send " + target + " first", "record k1", "send " + target + " second", "record k2", "close", "ack"}
 	if !slices.Equal(h.rec.events, order) {
 		t.Errorf("events:\n got %v\nwant %v", h.rec.events, order)

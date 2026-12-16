@@ -11,25 +11,8 @@ import (
 	"cp-reminders/sender/internal/outbox"
 )
 
-func TestPresenceIsAnnouncedAfterTheTargetCheckAndBeforeTheFirstSend(t *testing.T) {
-	h := newHarness(item("k1", "first"))
-	h.d.Presence = true
-	if err := h.d.Run(context.Background()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	order := []string{"claim claim-1", "sleep 30s", "dial", "group " + target, "online",
-		"send " + target + " first", "record k1", "close", "ack"}
-	if !slices.Equal(h.rec.events, order) {
-		t.Errorf("events:\n got %v\nwant %v", h.rec.events, order)
-	}
-	if h.sess.onlineCalls != 1 {
-		t.Errorf("Online calls: got %d, want 1", h.sess.onlineCalls)
-	}
-}
-
 func TestPresenceIsAnnouncedOncePerRun(t *testing.T) {
 	h := newHarness(item("k1", "first"), item("k2", "second"), item("k3", "third"))
-	h.d.Presence = true
 	if err := h.d.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -41,19 +24,8 @@ func TestPresenceIsAnnouncedOncePerRun(t *testing.T) {
 	}
 }
 
-func TestPresenceIsOffByDefault(t *testing.T) {
-	h := newHarness(item("k1", "first"))
-	if err := h.d.Run(context.Background()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if h.sess.onlineCalls != 0 || h.rec.index("online") >= 0 {
-		t.Errorf("announced presence without the flag: %v", h.rec.events)
-	}
-}
-
 func TestDryRunNeverAnnouncesPresence(t *testing.T) {
 	h := newHarness(item("k1", "first"))
-	h.d.Presence = true
 	h.d.DryRun = true
 	if err := h.d.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -68,7 +40,6 @@ func TestDryRunNeverAnnouncesPresence(t *testing.T) {
 
 func TestEmptyOutboxNeverAnnouncesPresence(t *testing.T) {
 	h := newHarness()
-	h.d.Presence = true
 	if err := h.d.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -79,7 +50,6 @@ func TestEmptyOutboxNeverAnnouncesPresence(t *testing.T) {
 
 func TestDailyLimitReachedNeverAnnouncesPresence(t *testing.T) {
 	h := newHarness(item("k1", "first"))
-	h.d.Presence = true
 	h.sentEarlier(MaxSentPerDay, 23*time.Hour)
 	if err := h.d.Run(context.Background()); !errors.Is(err, ErrDailyLimit) {
 		t.Fatalf("Run: got %v, want ErrDailyLimit", err)
@@ -91,7 +61,6 @@ func TestDailyLimitReachedNeverAnnouncesPresence(t *testing.T) {
 
 func TestRefusedTargetNeverAnnouncesPresence(t *testing.T) {
 	h := newHarness(item("k1", "first"))
-	h.d.Presence = true
 	h.sess.group.IsAdmin = false
 	if err := h.d.Run(context.Background()); !errors.Is(err, ErrNotAdmin) {
 		t.Fatalf("Run: got %v, want ErrNotAdmin", err)
@@ -103,7 +72,6 @@ func TestRefusedTargetNeverAnnouncesPresence(t *testing.T) {
 
 func TestPresenceFailureIsLoggedAndChangesNothing(t *testing.T) {
 	h := newHarness(item("k1", "first"), item("k2", "second"))
-	h.d.Presence = true
 	h.sess.onlineErr = errors.New("can't send presence without PushName set")
 	if err := h.d.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)

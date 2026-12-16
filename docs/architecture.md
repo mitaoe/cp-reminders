@@ -26,7 +26,7 @@ The bot posts a reminder for each selected programming contest into the Announce
 | Decision | Reason | Accepted trade-off |
 |---|---|---|
 | Post through an unofficial linked device (whatsmeow). | No official API reaches a Community's Announcements group ([research](research/official-whatsapp-apis.md)). | Unofficial clients break WhatsApp's Terms, and the account can be restricted or banned; WhatsApp publishes no thresholds ([research](research/report.md#ban-risk)). |
-| The device is a dedicated spare number that is a community admin; the owner's main number stays the community owner. | A ban then costs a SIM, not the owner's personal account or the community, and a linked device can read every chat on its account, so no personal chats are exposed. | The spare phone must open WhatsApp at least every 14 days, or the device is logged out and must be paired again. |
+| The device is a dedicated spare number that is a community admin; the owner's main number stays the community owner. | A ban then costs a SIM, not the owner's personal account or the community, and a linked device can read every chat on its account, so no personal chats are exposed. | The spare phone must open WhatsApp at least every 14 days, or the device is logged out and must be paired again. The device's last-active time moves only with send runs, which announce it as available ([sender.md](sender.md#library-behaviour-the-code-depends-on)), so 30 days without a send run would also log it out. |
 | Reminders go to the Announcements group only, enforced by the sender, which refuses any chat that is not a community announcements group where it is admin. | Members of the community's other groups should not receive reminders. | None; reminders appear wherever the community's Announcements group is shown. |
 | Contests posted: every rated Codeforces round (Div. 1 to Div. 4, Educational, Global, Hello, Good Bye and sponsored rounds), CodeChef Starters, LeetCode Weekly and Biweekly, AtCoder Beginner Contests. Every such contest is reminded, not only the ones someone would remember to post. | The contests the community follows, checked against the community's 233 manual reminders from August 2025 to November 2026 ([formatter.md](formatter.md#tests)). | Unrated Codeforces rounds (testing rounds, April Fools, ICPC mirrors), Kotlin Heroes, CodeChef Monday Munch and Placement Prep, AtCoder ARC, AGC and heuristic contests, and anything longer than 5 hours get no reminder. Members see more reminders than before, for example every Sunday 8 AM LeetCode Weekly. Changing the selection is an edit to `worker/config/rules.json`. |
 | A Codeforces Div. 1 and Div. 2 pair starting together gets one reminder, named `(Div. 1 + Div. 2)`, with the Div. 2 link. | One post per contest slot, as the community posted them. | Div. 1 participants get the Div. 2 link. |
@@ -190,7 +190,7 @@ Both are described in [reminder-format.md](reminder-format.md#shared-test-data).
 | Deployment repository | `ANNOUNCE_JID` | The only chat the sender may post to |
 | Deployment repository | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `deploy.yml`: an API token from Cloudflare's "Edit Cloudflare Workers" template with D1 Edit added, and the account ID |
 
-Every token has one purpose and is compared in constant time. The deployment repository also has the variable `BOT_DEPLOYMENT=true`, which enables `send.yml` and `deploy.yml`; `mitaoe/cp-reminders` has no secrets and no such variable. The optional variable `SEND_PRESENCE=true` makes `send.yml` pass `--presence` to the sender. The Worker's `vars.GH_REPO` in `wrangler.jsonc` names the deployment repository. How to create and rotate each secret is in the [README](../README.md#secrets).
+Every token has one purpose and is compared in constant time. The deployment repository also has the variable `BOT_DEPLOYMENT=true`, which enables `send.yml` and `deploy.yml`; `mitaoe/cp-reminders` has no secrets and no such variable. The Worker's `vars.GH_REPO` in `wrangler.jsonc` names the deployment repository. How to create and rotate each secret is in the [README](../README.md#secrets).
 
 ## Interfaces
 
@@ -254,7 +254,7 @@ The README shows it through `https://img.shields.io/endpoint?url=<WORKER_URL>/ba
 
 ### Sender CLI
 
-`wa keygen`, `wa pair`, `wa groups` and `wa drain`, described in [sender.md](sender.md). `wa drain --presence` announces the sender as available once per run, after the target check and before the first message, and as unavailable before it disconnects if the first announcement succeeded; a failed announcement never changes a send or a result. `send.yml` passes the flag only when the repository variable `SEND_PRESENCE` is `true`.
+`wa keygen`, `wa pair`, `wa groups` and `wa drain`, described in [sender.md](sender.md). `wa drain` announces the sender as available once per run, after the target check and before the first message, and as unavailable before it disconnects if the first announcement succeeded; a failed announcement never changes a send or a result. The announcement keeps the linked device's last-active time current ([sender.md](sender.md#library-behaviour-the-code-depends-on)).
 
 ## Flows
 
@@ -289,9 +289,7 @@ sequenceDiagram
     S->>S: refuse texts that are not reminders, apply the daily limit
     S->>S: decrypt session, wait a random 0–90 s
     S->>WA: connect, check the target is Announcements and we are admin
-    opt --presence
-      S->>WA: announce available once, a failure is logged and ignored
-    end
+    S->>WA: announce available once, a failure is logged and ignored
     loop each item not already in sent.json
       S->>WA: send the text to ANNOUNCE_JID
       S->>S: record it in sent.json

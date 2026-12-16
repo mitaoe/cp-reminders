@@ -60,14 +60,7 @@ jobs:
           SENDER_TOKEN: ${{ secrets.SENDER_TOKEN }}
           AGE_IDENTITY: ${{ secrets.AGE_IDENTITY }}
           ANNOUNCE_JID: ${{ secrets.ANNOUNCE_JID }}
-          SEND_PRESENCE: ${{ vars.SEND_PRESENCE }}
-        run: |
-          set -euo pipefail
-          args=()
-          if [ "${SEND_PRESENCE:-}" = "true" ]; then
-            args+=(--presence)
-          fi
-          go run ./cmd/wa drain --state "$GITHUB_WORKSPACE/state" ${args[@]+"${args[@]}"}
+        run: go run ./cmd/wa drain --state "$GITHUB_WORKSPACE/state"
 
       - name: Detect state changes
         id: changes
