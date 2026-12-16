@@ -16,9 +16,18 @@ import (
 
 const unavailableTimeout = 5 * time.Second
 
+type client interface {
+	SendPresence(ctx context.Context, presence types.Presence) error
+	Disconnect()
+	GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error)
+	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
+	SelfJIDs() []types.JID
+	SendText(ctx context.Context, to types.JID, text string) (types.MessageID, error)
+}
+
 type conn struct {
 	sess   *state.Session
-	cli    *wa.Client
+	cli    client
 	online bool
 }
 
