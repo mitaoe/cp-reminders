@@ -57,7 +57,7 @@ func newTestConn(t *testing.T) (*conn, *fakeClient, *state.Session, string) {
 func wantCalls(t *testing.T, f *fakeClient, want ...string) {
 	t.Helper()
 	if !slices.Equal(f.calls, want) {
-		t.Errorf("calls = %v, want %v", f.calls, want)
+		t.Fatalf("calls = %v, want %v", f.calls, want)
 	}
 }
 
