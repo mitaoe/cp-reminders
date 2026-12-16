@@ -23,6 +23,7 @@ type Client struct {
 
 func NewClient(dev *store.Device, log waLog.Logger) *Client {
 	cli := whatsmeow.NewClient(dev, log)
+	cli.UseRetryMessageStore = true
 	w := newWatcher()
 	cli.AddEventHandler(w.handle)
 	return &Client{Client: cli, w: w}

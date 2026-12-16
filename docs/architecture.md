@@ -164,7 +164,7 @@ A row holds the latest state, not a history of every transition: a reminder that
 
 | File | Content |
 |---|---|
-| `session.db.age` | The WhatsApp login: the whatsmeow SQLite store, encrypted with age to a post-quantum key (hybrid ML-KEM-768 and X25519). The decryption key is the post-quantum age identity in the secret `AGE_IDENTITY` (a classic X25519 identity is refused), and is never stored in a repository, so the file is unreadable without it. Each run decrypts it, connects, and commits the re-encrypted file, because the keys inside change on every connection. |
+| `session.db.age` | The WhatsApp login: the whatsmeow SQLite store, encrypted with age to a post-quantum key (hybrid ML-KEM-768 and X25519). The decryption key is the post-quantum age identity in the secret `AGE_IDENTITY` (a classic X25519 identity is refused), and is never stored in a repository, so the file is unreadable without it. It also holds the messages sent in the last 7 days, which answer the retry receipts of group members' devices ([sender.md](sender.md#library-behaviour-the-code-depends-on)). Each run decrypts it, connects, and commits the re-encrypted file, because the keys inside change on every connection. |
 | `sent.json` | The last 500 reminders this sender delivered: `{key, sentAt, messageId}`. Not secret. The daily limit is counted from it. |
 
 ### Shared test data (`testdata/`)
