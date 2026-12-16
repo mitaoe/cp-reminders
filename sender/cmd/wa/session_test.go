@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,30 @@ type fakeClient struct {
 	savedAtDisconnect bool
 	unavailableLeft   time.Duration
 	unavailableCtx    context.Context
+	callCtx           context.Context
+	groupInfo         *types.GroupInfo
+	groupErr          error
+	selfJIDs          []types.JID
+	sentID            types.MessageID
+	sendErr           error
+}
+
+type ctxKey struct{}
+
+func (f *fakeClient) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
+	f.calls = append(f.calls, "group "+jid.String())
+	f.callCtx = ctx
+	return f.groupInfo, f.groupErr
+}
+
+func (f *fakeClient) SelfJIDs() []types.JID {
+	return f.selfJIDs
+}
+
+func (f *fakeClient) SendText(ctx context.Context, to types.JID, text string) (types.MessageID, error) {
+	f.calls = append(f.calls, "send "+to.String()+" "+text)
+	f.callCtx = ctx
+	return f.sentID, f.sendErr
 }
 
 func (f *fakeClient) SendPresence(ctx context.Context, p types.Presence) error {
@@ -141,4 +166,127 @@ func TestConnCloseReturnsSaveError(t *testing.T) {
 		t.Errorf("Close returned the ignored unavailable error: %v", err)
 	}
 	wantCalls(t, fake, "presence available", "presence unavailable", "disconnect")
+}
+
+const (
+	announceJID  = "120363000000000001@g.us"
+	unparsedJID  = "abc:x@g.us"
+	ctxMarkerVal = "marker"
+)
+
+func markedContext() context.Context {
+	return context.WithValue(context.Background(), ctxKey{}, ctxMarkerVal)
+}
+
+func wantMarkedContext(t *testing.T, f *fakeClient) {
+	t.Helper()
+	if f.callCtx == nil || f.callCtx.Value(ctxKey{}) != ctxMarkerVal {
+		t.Error("the client did not receive the caller's context")
+	}
+}
+
+func TestConnGroupRejectsUnparsableJIDWithoutAskingWhatsApp(t *testing.T) {
+	c, fake, _, _ := newTestConn(t)
+	_, err := c.Group(context.Background(), unparsedJID)
+	if err == nil || !strings.Contains(err.Error(), envAnnounceJID) {
+		t.Fatalf("Group: got %v, want an error naming %s", err, envAnnounceJID)
+	}
+	wantCalls(t, fake)
+}
+
+func TestConnGroupAsksForTheParsedJIDWithTheCallersContext(t *testing.T) {
+	c, fake, _, _ := newTestConn(t)
+	fake.groupInfo = &types.GroupInfo{}
+	if _, err := c.Group(markedContext(), announceJID); err != nil {
+		t.Fatalf("Group: %v", err)
+	}
+	wantCalls(t, fake, "group "+announceJID)
+	wantMarkedContext(t, fake)
+}
+
+func TestConnGroupWrapsGetGroupInfoError(t *testing.T) {
+	c, fake, _, _ := newTestConn(t)
+	errInfo := errors.New("not in group")
+	fake.groupErr = errInfo
+	if _, err := c.Group(context.Background(), announceJID); !errors.Is(err, errInfo) {
+		t.Fatalf("Group: got %v, want %v", err, errInfo)
+	}
+}
+
+func TestConnGroupMapsDefaultSubGroupToAnnouncements(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		c, fake, _, _ := newTestConn(t)
+		fake.groupInfo = &types.GroupInfo{GroupIsDefaultSub: types.GroupIsDefaultSub{IsDefaultSubGroup: want}}
+		got, err := c.Group(context.Background(), announceJID)
+		if err != nil {
+			t.Fatalf("Group: %v", err)
+		}
+		if got.IsAnnouncements != want {
+			t.Errorf("IsAnnouncements with IsDefaultSubGroup=%v: got %v", want, got.IsAnnouncements)
+		}
+	}
+}
+
+func TestConnGroupAdminFollowsSelfJIDsAndParticipants(t *testing.T) {
+	pn := types.NewADJID("919999999999", 0, 12)
+	lid := types.NewJID("123456789012345", types.HiddenUserServer)
+	other := types.NewJID("918888888888", types.DefaultUserServer)
+	tests := []struct {
+		name  string
+		self  []types.JID
+		parts []types.GroupParticipant
+		want  bool
+	}{
+		{"admin by phone JID", []types.JID{pn}, []types.GroupParticipant{{JID: pn.ToNonAD(), IsAdmin: true}}, true},
+		{"super admin by LID", []types.JID{pn, lid}, []types.GroupParticipant{{JID: lid, IsSuperAdmin: true}}, true},
+		{"member only", []types.JID{pn, lid}, []types.GroupParticipant{{JID: pn.ToNonAD()}}, false},
+		{"someone else admin", []types.JID{pn, lid}, []types.GroupParticipant{{JID: other, IsAdmin: true}}, false},
+		{"no self JIDs", nil, []types.GroupParticipant{{JID: pn.ToNonAD(), IsAdmin: true}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, fake, _, _ := newTestConn(t)
+			fake.selfJIDs = tt.self
+			fake.groupInfo = &types.GroupInfo{Participants: tt.parts}
+			got, err := c.Group(context.Background(), announceJID)
+			if err != nil {
+				t.Fatalf("Group: %v", err)
+			}
+			if got.IsAdmin != tt.want {
+				t.Errorf("IsAdmin: got %v, want %v", got.IsAdmin, tt.want)
+			}
+		})
+	}
+}
+
+func TestConnSendTextRejectsUnparsableJIDWithoutSending(t *testing.T) {
+	c, fake, _, _ := newTestConn(t)
+	_, err := c.SendText(context.Background(), unparsedJID, "hello")
+	if err == nil || !strings.Contains(err.Error(), envAnnounceJID) {
+		t.Fatalf("SendText: got %v, want an error naming %s", err, envAnnounceJID)
+	}
+	wantCalls(t, fake)
+}
+
+func TestConnSendTextSendsTheTextToTheParsedJIDAndReturnsTheID(t *testing.T) {
+	c, fake, _, _ := newTestConn(t)
+	fake.sentID = "3EB0ABCDEF"
+	id, err := c.SendText(markedContext(), announceJID, "Round starts in 75 min")
+	if err != nil {
+		t.Fatalf("SendText: %v", err)
+	}
+	if id != "3EB0ABCDEF" {
+		t.Errorf("id: got %q, want %q", id, "3EB0ABCDEF")
+	}
+	wantCalls(t, fake, "send "+announceJID+" Round starts in 75 min")
+	wantMarkedContext(t, fake)
+}
+
+func TestConnSendTextReturnsClientError(t *testing.T) {
+	c, fake, _, _ := newTestConn(t)
+	errSend := errors.New("send refused")
+	fake.sendErr = errSend
+	if _, err := c.SendText(context.Background(), announceJID, "hello"); !errors.Is(err, errSend) {
+		t.Fatalf("SendText: got %v, want %v", err, errSend)
+	}
 }
