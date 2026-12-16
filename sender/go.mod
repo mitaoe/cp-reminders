@@ -6,7 +6,7 @@ require (
 	filippo.io/age v1.4.0
 	github.com/mdp/qrterminal/v3 v3.2.1
 	go.mau.fi/libsignal v0.2.3
-	go.mau.fi/whatsmeow v0.0.0-20261209130540-c9d56b97bb4c
+	go.mau.fi/whatsmeow v0.0.0-20261214203855-46e3a362c919
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.64.0
 )
