@@ -29,8 +29,6 @@ type fakeClient struct {
 	sendErr           error
 }
 
-type ctxKey struct{}
-
 func (f *fakeClient) GetGroupInfo(ctx context.Context, jid types.JID) (*types.GroupInfo, error) {
 	f.calls = append(f.calls, "group "+jid.String())
 	f.callCtx = ctx
@@ -173,6 +171,8 @@ const (
 	unparsedJID  = "abc:x@g.us"
 	ctxMarkerVal = "marker"
 )
+
+type ctxKey struct{}
 
 func markedContext() context.Context {
 	return context.WithValue(context.Background(), ctxKey{}, ctxMarkerVal)
