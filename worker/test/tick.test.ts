@@ -343,6 +343,83 @@ describe("runTick: windows that lie entirely between two successful ticks", () =
   });
 });
 
+describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
+  const div1 = fixtureContests.find((c) => c.resource_id === 1 && /\(Div\. 1\)/.test(c.event))!;
+  const div2 = fixtureContests.find((c) => c.start === div1.start && /\(Div\. 2\)/.test(c.event))!;
+  const mergedKey = reminderKey(selectContests([div1, div2], rules)[0]!);
+  const opensMs = utcMs(div1.start) - rules.leadMinutes * MIN;
+  const fetchedAt = opensMs - 30 * MIN;
+  const keys = async () =>
+    (await env.DB.prepare("SELECT key FROM reminders ORDER BY key").all<{ key: string }>()).results.map((r) => r.key);
+
+  it("queues one reminder under the Div. 2 key when both are listed from the start", async () => {
+    const { fetcher } = onlyContests(div1, div2);
+    expect((await runTick(env, opensMs, fetcher)).queued).toBe(1);
+    expect(await keys()).toEqual([mergedKey]);
+    expect((await getReminder(mergedKey))?.text).toContain("Div. 1 + Div. 2");
+  });
+
+  it("queues no second reminder when the Div. 2 twin is listed after the Div. 1 reminder, inside the window", async () => {
+    let listed = [div1];
+    const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
+    await runTick(env, fetchedAt, fetcher);
+    expect((await runTick(env, opensMs, fetcher)).queued).toBe(1);
+    const queuedRow = await getReminder(reminderKey(div1));
+    expect(queuedRow).toMatchObject({ status: "queued" });
+
+    listed = [div1, div2];
+    const refresh = await runTick(env, fetchedAt + SNAPSHOT_TTL_MS, fetcher);
+
+    expect(refresh).toMatchObject({ fetched: true, queued: 0 });
+    expect(await keys()).toEqual([reminderKey(div1)]);
+    expect(await getReminder(reminderKey(div1))).toEqual(queuedRow);
+  });
+
+  it("queues no second reminder when the Div. 1 round is listed after the Div. 2 reminder, inside the window", async () => {
+    let listed = [div2];
+    const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
+    await runTick(env, fetchedAt, fetcher);
+    expect((await runTick(env, opensMs, fetcher)).queued).toBe(1);
+
+    listed = [div1, div2];
+    const refresh = await runTick(env, fetchedAt + SNAPSHOT_TTL_MS, fetcher);
+
+    expect(refresh).toMatchObject({ fetched: true, queued: 0 });
+    expect(await keys()).toEqual([mergedKey]);
+  });
+
+  const div1Row = {
+    key: reminderKey(div1),
+    start_utc: isoUtc(utcMs(div1.start)),
+    deadline_utc: isoUtc(utcMs(div1.start) - rules.minLeadMinutes * MIN),
+  };
+  const div1Rows: [string, Parameters<typeof seedReminder>[0]][] = [
+    ["sent", { ...div1Row, status: "sent", attempts: 1 }],
+    ["failed without a contest link", { ...div1Row, status: "failed", last_error: "no_contest_link" }],
+    ["expired as a missed window", { ...div1Row, status: "expired", last_error: MISSED_WINDOW }],
+    ["claimed", { ...div1Row, status: "claimed", attempts: 1, claim_id: "held", claimed_at: isoUtc(opensMs) }],
+  ];
+
+  it.each(div1Rows)("records no missed window for the merged contest when the Div. 1 round is %s", async (_name, row) => {
+    const { fetcher } = onlyContests(div1, div2);
+    await runTick(env, opensMs - 2 * SNAPSHOT_TTL_MS, fetcher);
+    await seedReminder(row);
+    const result = await runTick(env, utcMs(div1.start), fetcher);
+
+    expect(result.errors).not.toContain(`missed reminder window: ${mergedKey}`);
+    expect(await keys()).toEqual([reminderKey(div1)]);
+  });
+
+  it.each(div1Rows)("queues no reminder for the Div. 2 twin listed inside the window when the Div. 1 round is %s", async (_name, row) => {
+    await seedReminder(row);
+    const { fetcher } = onlyContests(div1, div2);
+    const result = await runTick(env, opensMs, fetcher);
+
+    expect(result.queued).toBe(0);
+    expect(await keys()).toEqual([reminderKey(div1)]);
+  });
+});
+
 describe("runTick: housekeeping and wake", () => {
   it("expires reminders whose deadline passed", async () => {
     await seedReminder({ key: "late", deadline_utc: isoUtc(NOW - MIN), start_utc: isoUtc(NOW + 9 * MIN) });

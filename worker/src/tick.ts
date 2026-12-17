@@ -1,5 +1,5 @@
 import { type Contest, type Tip, type TipOverrides, contestLink, contestName, formatReminder, isoUtc, utcMs } from "./core/format.ts";
-import { dueReminders, missedReminders, reminderKey, reminderWindow } from "./core/select.ts";
+import { type SelectedContest, dueReminders, missedReminders, reminderKey, reminderWindow } from "./core/select.ts";
 import { rules, tipRules } from "./config.ts";
 import { ensureSnapshot } from "./contests.ts";
 import type { Fetcher } from "./env.ts";
@@ -32,11 +32,12 @@ export function missedRow(c: Contest): Row {
   return { key: reminderKey(c), status: "expired", text: "", lastError: MISSED_WINDOW };
 }
 
-export function insertStatement(db: D1Database, c: Contest, row: Row, nowMs: number): D1PreparedStatement {
+export function insertStatement(db: D1Database, c: SelectedContest, row: Row, nowMs: number): D1PreparedStatement {
   return db
     .prepare(
       "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, last_error, created_at, updated_at) " +
-        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9) ON CONFLICT(key) DO NOTHING",
+        "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9 WHERE NOT EXISTS (SELECT 1 FROM reminders WHERE key = ?10) " +
+        "ON CONFLICT(key) DO NOTHING",
     )
     .bind(
       row.key,
@@ -48,6 +49,7 @@ export function insertStatement(db: D1Database, c: Contest, row: Row, nowMs: num
       row.status,
       row.status === "queued" ? null : row.lastError,
       isoUtc(nowMs),
+      c.div1Key ?? null,
     );
 }
 

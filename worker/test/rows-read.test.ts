@@ -17,6 +17,7 @@ import { dueRow, insertStatement, missedRow } from "../src/tick.ts";
 import { MIN, NOW, TARGET, fixtureContests, resetDb, seedReminder } from "./helpers.ts";
 
 const MISSED = selectContests(fixtureContests, rules).find((c) => c.href !== TARGET.href)!;
+const MERGED = selectContests(fixtureContests, rules).find((c) => c.div1Key !== undefined)!;
 
 const HISTORY = 300;
 const SMALL = 20;
@@ -58,6 +59,7 @@ const hotStatements: [string, () => D1PreparedStatement][] = [
   ["the claim", () => claimStatement(env.DB, CLAIM_ID, NOW)],
   ["an acknowledgement", () => ackStatement(env.DB, CLAIM_ID, { key: "held", status: "failed", error: "probe" }, NOW)],
   ["queueing a due reminder", () => insertStatement(env.DB, TARGET, dueRow(TARGET, tipRules, baseOverrides), NOW)],
+  ["queueing a merged Div. 1 + Div. 2 reminder", () => insertStatement(env.DB, MERGED, dueRow(MERGED, tipRules, baseOverrides), NOW)],
   ["recording a missed window", () => insertStatement(env.DB, MISSED, missedRow(MISSED), NOW)],
   ["recording a missed window again", () => insertStatement(env.DB, MISSED, missedRow(MISSED), NOW)],
 ];

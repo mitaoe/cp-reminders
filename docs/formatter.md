@@ -81,7 +81,7 @@ Every contest the rules select from clist's data of August 2025 to November 2026
 | `include` | per platform, regular expressions on the contest name | A contest is posted only if its name matches one of its platform's patterns: every Codeforces contest, CodeChef Starters, LeetCode Weekly and Biweekly contests, AtCoder Beginner Contests (including sponsored ones, whose names contain "AtCoder Beginner Contest"). |
 | `exclude` | per platform, regular expressions on the contest name | A contest whose name matches one of its platform's patterns is skipped even when included: on Codeforces, Kotlin Heroes, unrated rounds (`Unrated` in the name, which also covers ICPC mirrors and testing rounds) and the April Fools contest. Codeforces names its rated rounds in many ways (Hello 2026, Good Bye 2025, Pinely Round 5, sponsored rounds), so it is selected by exclusion. |
 | `maxDurationHours` | `5` | Longer events are skipped, such as Kotlin Heroes practice rounds, heuristic contests and Placement Prep weekends. |
-| `mergeCodeforcesDivs` | `true` | A Div. 1 and a Div. 2 round starting together get one reminder: the Div. 2 link, named `(Div. 1 + Div. 2)`. |
+| `mergeCodeforcesDivs` | `true` | A Div. 1 and a Div. 2 round starting together get one reminder: the Div. 2 link, named `(Div. 1 + Div. 2)`. When the Div. 1 round's reminder already exists, its Div. 2 twin is not reminded again. |
 | `leadMinutes` | `45` | A reminder becomes due 45 minutes before the start. |
 | `minLeadMinutes` | `10` | A reminder is not sent once the start is less than 10 minutes away. |
 

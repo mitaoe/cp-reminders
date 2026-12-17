@@ -14,6 +14,10 @@ export interface ReminderWindow {
   closesMs: number;
 }
 
+export interface SelectedContest extends Contest {
+  div1Key?: string;
+}
+
 const MIN_MS = 60_000;
 const PURE_DIV = { 1: /Div\.\s*1(?!\s*\+)\b/, 2: /Div\.\s*2\b/ } as const;
 const COMBINED_DIV = /Div\.\s*1\s*\+/;
@@ -29,16 +33,17 @@ function matchesRules(c: Contest, rules: Rules): boolean {
   return matches(rules.include[platform]) && !matches(rules.exclude?.[platform]);
 }
 
-function mergeCodeforcesDivs(contests: Contest[]): Contest[] {
-  const hasTwin = (c: Contest, div: 1 | 2) => contests.some((o) => o !== c && o.start === c.start && isPureDiv(o, div));
+function mergeCodeforcesDivs(contests: Contest[]): SelectedContest[] {
+  const twin = (c: Contest, div: 1 | 2) => contests.find((o) => o !== c && o.start === c.start && isPureDiv(o, div));
   return contests.flatMap((c) => {
-    if (isPureDiv(c, 1) && hasTwin(c, 2)) return [];
-    if (isPureDiv(c, 2) && hasTwin(c, 1)) return [{ ...c, event: c.event.replace(PURE_DIV[2], "Div. 1 + Div. 2") }];
+    if (isPureDiv(c, 1) && twin(c, 2)) return [];
+    const div1 = isPureDiv(c, 2) ? twin(c, 1) : undefined;
+    if (div1) return [{ ...c, event: c.event.replace(PURE_DIV[2], "Div. 1 + Div. 2"), div1Key: reminderKey(div1) }];
     return [c];
   });
 }
 
-export function selectContests(list: readonly Contest[], rules: Rules): Contest[] {
+export function selectContests(list: readonly Contest[], rules: Rules): SelectedContest[] {
   const kept = list.filter((c) => matchesRules(c, rules));
   return rules.mergeCodeforcesDivs ? mergeCodeforcesDivs(kept) : kept;
 }
@@ -50,14 +55,19 @@ export function reminderWindow(c: Contest, rules: Rules): ReminderWindow {
   return { opensMs: startMs - rules.leadMinutes * MIN_MS, closesMs: startMs - rules.minLeadMinutes * MIN_MS };
 }
 
-export function dueReminders(list: readonly Contest[], rules: Rules, nowMs: number): Contest[] {
+export function dueReminders(list: readonly Contest[], rules: Rules, nowMs: number): SelectedContest[] {
   return selectContests(list, rules).filter((c) => {
     const { opensMs, closesMs } = reminderWindow(c, rules);
     return opensMs <= nowMs && nowMs <= closesMs;
   });
 }
 
-export function missedReminders(list: readonly Contest[], rules: Rules, nowMs: number, lastTickMs: number): Contest[] {
+export function missedReminders(
+  list: readonly Contest[],
+  rules: Rules,
+  nowMs: number,
+  lastTickMs: number,
+): SelectedContest[] {
   return selectContests(list, rules).filter((c) => {
     const { opensMs, closesMs } = reminderWindow(c, rules);
     return lastTickMs < opensMs && closesMs < nowMs;
