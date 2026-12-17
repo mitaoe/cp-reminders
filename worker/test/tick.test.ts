@@ -127,6 +127,24 @@ describe("runTick: queueing", () => {
   });
 });
 
+describe("runTick: malformed clist records", () => {
+  it("queues the valid due reminder in the same tick", async () => {
+    const { start: _start, ...withoutStart } = targetInFixtures;
+    const { fetcher } = mockFetch({
+      clist: () =>
+        jsonResponse({
+          objects: [withoutStart, targetInFixtures, { ...targetInFixtures, start: "not a date" }, { ...targetInFixtures, href: 7 }],
+        }),
+    });
+    const result = await runTick(env, NOW, fetcher);
+
+    expect(result).toMatchObject({ fetched: true, queued: 1 });
+    expect(result.errors).toEqual([]);
+    expect(await getReminder(TARGET_KEY)).toMatchObject({ status: "queued", href: TARGET.href });
+    expect(consoleError).toHaveBeenCalledWith("clist: dropped 3 malformed contest record(s)");
+  });
+});
+
 describe("runTick: tips", () => {
   const link = TARGET.href;
 

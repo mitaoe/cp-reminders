@@ -4,7 +4,7 @@ import { SNAPSHOT_LOOKBACK_MS, SNAPSHOT_TTL_MS, ensureSnapshot } from "../src/co
 import { isoUtc } from "../src/core/format.ts";
 import { FAILURE, httpFailure } from "../src/errors.ts";
 import { getMeta } from "../src/meta.ts";
-import { MIN, NOW, fixtureContests, jsonResponse, mockFetch, resetDb } from "./helpers.ts";
+import { MIN, NOW, TARGET, fixtureContests, jsonResponse, mockFetch, resetDb } from "./helpers.ts";
 
 let consoleError: ReturnType<typeof vi.spyOn>;
 
@@ -156,6 +156,144 @@ describe("ensureSnapshot: Codeforces fallback", () => {
     const { fetcher } = mockFetch({ clist, codeforces: () => cfResponse(start) });
     await ensureSnapshot(env, NOW, fetcher);
     expect(await getMeta(env.DB, "last_fetch_error")).toBe(`clist: ${code}`);
+  });
+});
+
+describe("ensureSnapshot: malformed records", () => {
+  const valid = fixtureContests.find((c) => c.href === TARGET.href)!;
+  const { start: _start, ...withoutStart } = valid;
+  const malformed = [
+    withoutStart,
+    { ...valid, start: "not a date" },
+    { ...valid, start: 2024 },
+    { ...valid, href: 123 },
+    { ...valid, event: null },
+    { ...valid, resource_id: "2" },
+    { ...valid, duration: "7200" },
+    null,
+  ];
+  const codeforcesContest = {
+    id: 9001,
+    name: "Codeforces Round 9001 (Div. 2)",
+    phase: "BEFORE",
+    durationSeconds: 7200,
+    startTimeSeconds: Math.floor((NOW + 60 * MIN) / 1000),
+  };
+  const codeforcesAfterClistFailure = (result: unknown[]) =>
+    mockFetch({
+      clist: () => new Response("x", { status: 500 }),
+      codeforces: () => jsonResponse({ status: "OK", result }),
+    });
+  const withInfinity = (body: unknown) => new Response(JSON.stringify(body).replaceAll('"INF"', "1e999"));
+  const codeforcesHrefs = (contests: { resource_id: number; href: string }[]) =>
+    contests.filter((c) => c.resource_id === 1).map((c) => c.href);
+
+  it("drops malformed clist records, keeps the valid ones and logs the count", async () => {
+    const { fetcher, calls } = mockFetch({ clist: () => jsonResponse({ objects: [valid, ...malformed] }) });
+    const result = await ensureSnapshot(env, NOW, fetcher);
+
+    expect(result).toMatchObject({ fetched: true });
+    expect(result.error).toBeUndefined();
+    expect(result.contests.map((c) => c.href)).toEqual([valid.href]);
+    expect(JSON.parse((await snapshotRow())!.payload).map((c: { href: string }) => c.href)).toEqual([valid.href]);
+    expect((await snapshotRow())?.source).toBe("clist");
+    expect(calls.codeforces).toHaveLength(0);
+    expect(await getMeta(env.DB, "last_fetch_error")).toBeNull();
+    expect(consoleError).toHaveBeenCalledWith(`clist: dropped ${malformed.length} malformed contest record(s)`);
+  });
+
+  it("logs nothing when every clist record is valid", async () => {
+    const { fetcher } = mockFetch();
+    await ensureSnapshot(env, NOW, fetcher);
+    expect(consoleError).not.toHaveBeenCalledWith(expect.stringContaining("malformed"));
+  });
+
+  it("treats a clist list in which every record is malformed as empty", async () => {
+    const start = Math.floor((NOW + 60 * MIN) / 1000);
+    const { fetcher, calls } = mockFetch({
+      clist: () => jsonResponse({ objects: malformed }),
+      codeforces: () => cfResponse(start),
+    });
+    const result = await ensureSnapshot(env, NOW, fetcher);
+
+    expect(calls.codeforces).toHaveLength(1);
+    expect(result.contests.map((c) => c.href)).toEqual(["https://codeforces.com/contests/9001"]);
+    expect((await snapshotRow())?.source).toBe("codeforces");
+    expect(await getMeta(env.DB, "last_fetch_error")).toBe(`clist: ${FAILURE.empty}`);
+    expect(consoleError).toHaveBeenCalledWith(`clist: dropped ${malformed.length} malformed contest record(s)`);
+  });
+
+  it("drops malformed Codeforces records and keeps the valid ones", async () => {
+    const { id: _id, ...withoutId } = codeforcesContest;
+    const { fetcher } = codeforcesAfterClistFailure([
+      codeforcesContest,
+      withoutId,
+      { ...codeforcesContest, name: null },
+      { ...codeforcesContest, durationSeconds: "7200" },
+      { ...codeforcesContest, startTimeSeconds: "soon" },
+      { ...codeforcesContest, startTimeSeconds: null },
+      null,
+    ]);
+    const result = await ensureSnapshot(env, NOW, fetcher);
+
+    expect(codeforcesHrefs(result.contests)).toEqual(["https://codeforces.com/contests/9001"]);
+    expect(await getMeta(env.DB, "last_fetch_error")).toBe(`clist: ${httpFailure(500)}`);
+    expect(consoleError).toHaveBeenCalledWith("codeforces: dropped 6 malformed contest record(s)");
+  });
+
+  it("drops a Codeforces record whose start time is outside the range of dates and keeps the valid one", async () => {
+    const { fetcher } = codeforcesAfterClistFailure([
+      codeforcesContest,
+      { ...codeforcesContest, id: 9002, startTimeSeconds: 1e300 },
+    ]);
+    const result = await ensureSnapshot(env, NOW, fetcher);
+
+    expect(codeforcesHrefs(result.contests)).toEqual(["https://codeforces.com/contests/9001"]);
+    expect(await getMeta(env.DB, "last_fetch_error")).toBe(`clist: ${httpFailure(500)}`);
+    expect(consoleError).toHaveBeenCalledWith("codeforces: dropped 1 malformed contest record(s)");
+  });
+
+  it.each(["id", "startTimeSeconds", "durationSeconds"])(
+    "drops a Codeforces record whose %s is not finite",
+    async (field) => {
+      const { fetcher } = mockFetch({
+        clist: () => new Response("x", { status: 500 }),
+        codeforces: () =>
+          withInfinity({
+            status: "OK",
+            result: [codeforcesContest, { ...codeforcesContest, id: 9002, [field]: "INF" }],
+          }),
+      });
+      const result = await ensureSnapshot(env, NOW, fetcher);
+
+      expect(codeforcesHrefs(result.contests)).toEqual(["https://codeforces.com/contests/9001"]);
+      expect(consoleError).toHaveBeenCalledWith("codeforces: dropped 1 malformed contest record(s)");
+    },
+  );
+
+  it.each(["resource_id", "duration"])("drops a clist record whose %s is not finite", async (field) => {
+    const { fetcher } = mockFetch({
+      clist: () => withInfinity({ objects: [valid, { ...valid, [field]: "INF" }] }),
+    });
+    const result = await ensureSnapshot(env, NOW, fetcher);
+
+    expect(result.contests.map((c) => c.href)).toEqual([valid.href]);
+    expect(consoleError).toHaveBeenCalledWith("clist: dropped 1 malformed contest record(s)");
+  });
+
+  it("skips Codeforces contests without a start time without counting them as malformed", async () => {
+    const { startTimeSeconds: _start, ...withoutStart } = codeforcesContest;
+    const { fetcher } = codeforcesAfterClistFailure([codeforcesContest, { ...withoutStart, id: 9004 }]);
+    const result = await ensureSnapshot(env, NOW, fetcher);
+
+    expect(codeforcesHrefs(result.contests)).toEqual(["https://codeforces.com/contests/9001"]);
+    expect(consoleError).not.toHaveBeenCalledWith(expect.stringContaining("malformed"));
+  });
+
+  it("falls through to the empty-list failure when every Codeforces record is malformed", async () => {
+    const { fetcher } = codeforcesAfterClistFailure([{ ...codeforcesContest, id: "9001" }]);
+    await ensureSnapshot(env, NOW, fetcher);
+    expect(await getMeta(env.DB, "last_fetch_error")).toBe(`clist: ${httpFailure(500)}; codeforces: ${FAILURE.empty}`);
   });
 });
 

@@ -60,6 +60,7 @@ The Worker also logs, with `console.error`:
 | Line | When |
 |---|---|
 | `<n> upcoming contest(s) without a contest link` | A snapshot refresh finds selected contests whose link has no contest-page shape ([formatter.md](formatter.md#contest-links)); `/health` shows the count as `unlinkedContests`. |
+| `<source>: dropped <n> malformed contest record(s)` | A fetch from `clist` or `codeforces` drops records that lack a required field, hold a field of the wrong type or a number that is not finite, or have a start time that does not parse ([architecture.md](architecture.md#error-codes)). |
 | `no contest link: <key>` | The tick records such a contest's reminder as `failed`; `POST /tick` also returns the line in `errors`. |
 | `missed reminder window: <key>` | The tick records a contest whose reminder window lay entirely between the previous successful tick and this one as `expired` with `missed_window`; `POST /tick` also returns the line in `errors`. |
 | `contest name replaced by the fallback name: <key>` | The tick queues a reminder whose name could not be made valid free text. |

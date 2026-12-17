@@ -242,7 +242,9 @@ A tick that cannot start the sender turns the badge red at once, before any remi
 | `timeout` | The request did not finish within 8 seconds. |
 | `network error` | The request got no answer, for example a failed connection or name lookup; also any failure not listed here. |
 | `invalid response` | The body was not valid JSON or had no contest list, or Codeforces reported a failure. |
-| `no contests` | clist or Codeforces returned no contests starting from 24 hours ago onward. |
+| `no contests` | clist or Codeforces returned no valid contests starting from 24 hours ago onward. |
+
+A contest record with a missing field, a field of the wrong type, a number that is not finite or a start time that does not parse is dropped, and the Worker logs the number dropped and the source, such as `clist: dropped 2 malformed contest record(s)`. Every snapshot the Worker saves holds only records that passed this check.
 
 `last_fetch_error` names each source that failed, such as `clist: HTTP 502` or `clist: timeout; codeforces: HTTP 503`; `last_wake_error` is the code alone. The full error, including up to 200 characters of the response body for a failed dispatch, is written to the Worker's log, which Workers Logs keeps (`observability` in `wrangler.jsonc`) and `wrangler tail` streams, and is returned by `POST /tick`, which requires `TICK_TOKEN`.
 
@@ -260,7 +262,7 @@ The README shows it through `https://img.shields.io/endpoint?url=<WORKER_URL>/ba
 
 ### Tick (Workers cron, every 5 minutes)
 
-1. Read `last_tick_at`, the time of the previous successful tick. If the contest snapshot is older than 60 minutes, fetch clist: every contest of the four platforms that starts from 24 hours ago onward, up to 100, which covers the last day and everything announced, usually several weeks ahead. If clist fails or returns nothing, fetch the Codeforces API instead, which needs no key: its contests from the same 24 hours onward replace the Codeforces ones in the snapshot, and the other platforms' contests from that time onward are kept. `last_fetch_error` records the clist failure even when the fallback succeeds. Each refresh also sets `unlinked_contests` to the number of selected contests in the new snapshot whose deadline is ahead and that have no contest link. If both fail, the existing snapshot stays.
+1. Read `last_tick_at`, the time of the previous successful tick. If the contest snapshot is older than 60 minutes, fetch clist: every contest of the four platforms that starts from 24 hours ago onward, up to 100, which covers the last day and everything announced, usually several weeks ahead. If clist fails or returns no valid contests, fetch the Codeforces API instead, which needs no key: its contests from the same 24 hours onward replace the Codeforces ones in the snapshot, and the other platforms' contests from that time onward are kept. `last_fetch_error` records the clist failure even when the fallback succeeds. Each refresh also sets `unlinked_contests` to the number of selected contests in the new snapshot whose deadline is ahead and that have no contest link. If both fail, the existing snapshot stays.
 2. In one transaction:
    - mark `queued` and `claimed` rows past their deadline as `expired`, and fail `claimed` rows whose lease ran out after the last attempt;
    - for every selected contest starting between 45 and 10 minutes from now whose key is not in the outbox yet, render the text and insert it as `queued` with `INSERT … ON CONFLICT(key) DO NOTHING`; a contest without a contest link is inserted the same way as `failed` with `no_contest_link` and no text;

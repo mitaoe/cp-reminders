@@ -35,6 +35,47 @@ interface CodeforcesResponse {
   result?: CodeforcesContest[];
 }
 
+const fieldsOf = (record: unknown) => (record ?? {}) as Record<string, unknown>;
+
+function startParses(start: string): boolean {
+  try {
+    utcMs(start);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isClistContest(record: unknown): record is Contest {
+  const { resource_id, event, start, duration, href } = fieldsOf(record);
+  return (
+    Number.isFinite(resource_id) &&
+    typeof event === "string" &&
+    typeof start === "string" &&
+    startParses(start) &&
+    Number.isFinite(duration) &&
+    typeof href === "string"
+  );
+}
+
+function isCodeforcesContest(record: unknown): record is CodeforcesContest {
+  const { id, name, durationSeconds, startTimeSeconds } = fieldsOf(record);
+  return (
+    Number.isFinite(id) &&
+    typeof name === "string" &&
+    Number.isFinite(durationSeconds) &&
+    (startTimeSeconds === undefined ||
+      (typeof startTimeSeconds === "number" && !Number.isNaN(new Date(startTimeSeconds * 1000).getTime())))
+  );
+}
+
+function dropMalformed<T>(source: Source, records: unknown[], isValid: (record: unknown) => record is T): T[] {
+  const valid = records.filter(isValid);
+  const dropped = records.length - valid.length;
+  if (dropped > 0) console.error(`${source}: dropped ${dropped} malformed contest record(s)`);
+  return valid;
+}
+
 async function fetchClist(env: Env, nowMs: number, fetcher: Fetcher): Promise<Contest[]> {
   const ids = Object.keys(PLATFORM).join(",");
   const url =
@@ -47,13 +88,9 @@ async function fetchClist(env: Env, nowMs: number, fetcher: Fetcher): Promise<Co
   if (!res.ok) throw new UpstreamError(httpFailure(res.status), `clist HTTP ${res.status}`);
   const body = (await res.json()) as { objects?: unknown } | null;
   if (!Array.isArray(body?.objects)) throw new UpstreamError(FAILURE.invalid, "clist returned no contest list");
-  const contests = (body.objects as Contest[]).map(({ resource_id, event, start, duration, href }) => ({
-    resource_id,
-    event,
-    start,
-    duration,
-    href,
-  }));
+  const contests = dropMalformed("clist", body.objects, isClistContest).map(
+    ({ resource_id, event, start, duration, href }) => ({ resource_id, event, start, duration, href }),
+  );
   if (contests.length === 0) throw new UpstreamError(FAILURE.empty, "clist returned no contests");
   return contests;
 }
@@ -68,7 +105,7 @@ async function fetchCodeforces(nowMs: number, fetcher: Fetcher): Promise<Contest
     throw new UpstreamError(FAILURE.invalid, `codeforces: ${body?.comment ?? body?.status ?? "no contest list"}`);
   }
   const contests: Contest[] = [];
-  for (const c of body.result) {
+  for (const c of dropMalformed("codeforces", body.result, isCodeforcesContest)) {
     if (c.startTimeSeconds === undefined || !inLookback(c.startTimeSeconds * 1000, nowMs)) continue;
     contests.push({
       resource_id: 1,
