@@ -40,6 +40,7 @@ type Session interface {
 	SendText(ctx context.Context, jid, text string) (messageID string, err error)
 	Online(ctx context.Context) error
 	Close() error
+	Release() error
 }
 
 type Dialer func(ctx context.Context) (Session, error)
@@ -65,7 +66,7 @@ type Drainer struct {
 	NewClaimID   func() string
 }
 
-func (d *Drainer) Run(ctx context.Context) error {
+func (d *Drainer) Run(ctx context.Context) (err error) {
 	if err := ValidateTarget(d.Target); err != nil {
 		return err
 	}
@@ -109,8 +110,19 @@ func (d *Drainer) Run(ctx context.Context) error {
 		failures = append(failures, fmt.Errorf("%d reminder(s) held back: %w", len(pending)-budget, ErrDailyLimit))
 		pending = pending[:budget]
 	}
+	var sess Session
+	defer func() {
+		if sess != nil {
+			err = errors.Join(err, sess.Release())
+		}
+	}()
+	dial := func(ctx context.Context) (Session, error) {
+		s, err := d.Dial(ctx)
+		sess = s
+		return s, err
+	}
 	if len(pending) > 0 {
-		if err := d.deliver(ctx, items, results, pending, unconfirmed); err != nil {
+		if err := d.deliver(ctx, dial, items, results, pending, unconfirmed); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -130,7 +142,7 @@ func (d *Drainer) Run(ctx context.Context) error {
 	return runErr
 }
 
-func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []outbox.Result, pending []int, unconfirmed []bool) (err error) {
+func (d *Drainer) deliver(ctx context.Context, dial Dialer, items []outbox.Item, results []outbox.Result, pending []int, unconfirmed []bool) (err error) {
 	failFrom := func(n int, cause error) {
 		for _, i := range pending[n:] {
 			results[i] = failedResult(items[i].Key, cause)
@@ -141,7 +153,7 @@ func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []ou
 		failFrom(0, err)
 		return err
 	}
-	sess, err := d.Dial(ctx)
+	sess, err := dial(ctx)
 	if err != nil {
 		err = fmt.Errorf("connect: %w", err)
 		failFrom(0, err)

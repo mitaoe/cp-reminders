@@ -57,14 +57,15 @@ func (f *fakeOutbox) Ack(ctx context.Context, req outbox.AckRequest) error {
 }
 
 type fakeSession struct {
-	rec      *recorder
-	group    Group
-	groupErr error
-	sendErr  map[string]error
-	sendID   map[string]string
-	sent     []string
-	closeErr error
-	nextID   int
+	rec        *recorder
+	group      Group
+	groupErr   error
+	sendErr    map[string]error
+	sendID     map[string]string
+	sent       []string
+	closeErr   error
+	releaseErr error
+	nextID     int
 
 	onlineErr   error
 	onlineCalls int
@@ -99,6 +100,11 @@ func (s *fakeSession) SendText(ctx context.Context, jid, text string) (string, e
 func (s *fakeSession) Close() error {
 	s.rec.add("close")
 	return s.closeErr
+}
+
+func (s *fakeSession) Release() error {
+	s.rec.add("release")
+	return s.releaseErr
 }
 
 type fakeLedger struct {
@@ -246,7 +252,7 @@ func TestSendsPendingItemsThenClosesThenAcks(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	order := []string{"claim claim-1", "sleep 30s", "dial", "group " + target, "online",
-		"send " + target + " first", "record k1", "send " + target + " second", "record k2", "close", "ack"}
+		"send " + target + " first", "record k1", "send " + target + " second", "record k2", "close", "ack", "release"}
 	if !slices.Equal(h.rec.events, order) {
 		t.Errorf("events:\n got %v\nwant %v", h.rec.events, order)
 	}
@@ -641,6 +647,134 @@ func TestCloseFailureFailsRun(t *testing.T) {
 		t.Fatalf("Run: got %v", err)
 	}
 	wantResults(t, h.ack(t).Results, outbox.Result{Key: "k1", Status: outbox.StatusSent, MessageID: "MSG1"})
+}
+
+func TestSessionIsReleasedOnceAfterCloseWhateverTheOutcome(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(h *harness)
+		want  []string
+	}{
+		{"success", func(h *harness) {}, []string{"close", "ack", "release"}},
+		{"send failure", func(h *harness) {
+			h.sess.sendErr = map[string]error{"first": errLoggedOut}
+		}, []string{"close", "ack", "release"}},
+		{"target check failure", func(h *harness) {
+			h.sess.group.IsAdmin = false
+		}, []string{"close", "ack", "release"}},
+		{"ack failure", func(h *harness) {
+			h.ob.ackErr = errors.New("outbox ack: HTTP 502")
+		}, []string{"close", "ack", "release"}},
+		{"unconfirmed send", func(h *harness) {
+			h.sess.sendErr = map[string]error{"first": ErrUnconfirmed}
+			h.sess.sendID = map[string]string{"first": "MSGX"}
+		}, []string{"close", "ack", "release"}},
+		{"ledger failure", func(h *harness) {
+			h.ledger.recordErr = errors.New("disk full")
+		}, []string{"close", "ack", "release"}},
+		{"deadline skip", func(h *harness) {
+			h.ob.items[0] = withDeadline(h.ob.items[0], "2026-11-07T13:19:59Z")
+		}, []string{"close", "ack", "release"}},
+		{"close failure", func(h *harness) {
+			h.sess.closeErr = errors.New("save session: disk full")
+		}, []string{"close", "ack", "release"}},
+		{"dry run", func(h *harness) {
+			h.d.DryRun = true
+		}, []string{"close", "release"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(item("k1", "first"))
+			tt.setup(h)
+			_ = h.d.Run(context.Background())
+			i := h.rec.index("close")
+			if i < 0 {
+				t.Fatalf("session not closed: %v", h.rec.events)
+			}
+			if got := h.rec.events[i:]; !slices.Equal(got, tt.want) {
+				t.Errorf("events after dial: got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionIsNotReleasedWhenDialFails(t *testing.T) {
+	h := newHarness(item("k1", "first"))
+	h.dialErr = errLoggedOut
+	_ = h.d.Run(context.Background())
+	if h.rec.index("release") >= 0 {
+		t.Errorf("released a session that was never opened: %v", h.rec.events)
+	}
+}
+
+func TestSessionIsReleasedAfterCloseAndAckWhenTheRunContextIsDoneAfterDial(t *testing.T) {
+	h := newHarness(item("k1", "first"))
+	ctx, cancel := context.WithCancel(context.Background())
+	h.d.Dial = func(context.Context) (Session, error) {
+		h.rec.add("dial")
+		cancel()
+		return h.sess, nil
+	}
+	if err := h.d.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run: got %v, want context.Canceled", err)
+	}
+	if got, want := h.rec.events[h.rec.index("dial"):], []string{"dial", "group " + target, "online", "close", "ack", "release"}; !slices.Equal(got, want) {
+		t.Errorf("events from dial: got %v, want %v", got, want)
+	}
+}
+
+func TestSessionReturnedWithADialErrorIsReleased(t *testing.T) {
+	h := newHarness(item("k1", "first"))
+	h.d.Dial = func(context.Context) (Session, error) {
+		h.rec.add("dial")
+		return h.sess, errLoggedOut
+	}
+	if err := h.d.Run(context.Background()); !errors.Is(err, errLoggedOut) {
+		t.Fatalf("Run: got %v, want errLoggedOut", err)
+	}
+	if got, want := h.rec.events[h.rec.index("dial"):], []string{"dial", "ack", "release"}; !slices.Equal(got, want) {
+		t.Errorf("events from dial: got %v, want %v", got, want)
+	}
+}
+
+func TestSessionIsReleasedWhenSendingPanics(t *testing.T) {
+	h := newHarness(item("k1", "first"))
+	h.sess.onSend = func() { panic("send blew up") }
+	var got any
+	func() {
+		defer func() { got = recover() }()
+		_ = h.d.Run(context.Background())
+	}()
+	if got != "send blew up" {
+		t.Errorf("recovered %v, want the panic to propagate", got)
+	}
+	if got, want := h.rec.events[h.rec.index("close"):], []string{"close", "release"}; !slices.Equal(got, want) {
+		t.Errorf("events from close: got %v, want %v", got, want)
+	}
+}
+
+func TestReleaseFailureOnAFailedRunIsReturnedWithTheRunFailure(t *testing.T) {
+	h := newHarness(item("k1", "first"))
+	h.sess.sendErr = map[string]error{"first": errLoggedOut}
+	releaseErr := errors.New("release session: disk full")
+	h.sess.releaseErr = releaseErr
+	err := h.d.Run(context.Background())
+	if !errors.Is(err, errLoggedOut) || !errors.Is(err, releaseErr) {
+		t.Fatalf("Run: got %v, want both the send and the release failure", err)
+	}
+}
+
+func TestReleaseFailureFailsRunAfterTheAckWithoutASummary(t *testing.T) {
+	h := newHarness(item("k1", "first"))
+	h.sess.releaseErr = errors.New("release session: disk full")
+	err := h.d.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("Run: got %v", err)
+	}
+	wantResults(t, h.ack(t).Results, outbox.Result{Key: "k1", Status: outbox.StatusSent, MessageID: "MSG1"})
+	if h.summary.Len() != 0 {
+		t.Errorf("summary written for a release failure:\n%s", h.summary.String())
+	}
 }
 
 func TestAckRunsEvenWhenRunContextIsDone(t *testing.T) {
