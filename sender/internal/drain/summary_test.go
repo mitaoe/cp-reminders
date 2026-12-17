@@ -40,6 +40,28 @@ func TestSummaryListsOnlyUnsentItemsWithText(t *testing.T) {
 	}
 }
 
+func TestSummaryListsAnItemPastItsDeadlineToPostByHandWithItsReason(t *testing.T) {
+	var b strings.Builder
+	writeSummary(&b, summary{
+		Err:     fmt.Errorf("skip k: %w", ErrDeadlinePassed),
+		Items:   []outbox.Item{rawItem("k", "late text")},
+		Results: []outbox.Result{failedResult("k", ErrDeadlinePassed)},
+		Invalid: []error{nil},
+	})
+	got := b.String()
+	for _, want := range []string{
+		"1 reminder(s) not delivered",
+		"Post these manually in the Announcements group:",
+		"### `k`",
+		"Reason: `deadline passed`",
+		"```\nlate text\n```",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestSummaryFenceIsLongerThanBackticksInText(t *testing.T) {
 	text := "use ```code``` and ````more````"
 	var b strings.Builder

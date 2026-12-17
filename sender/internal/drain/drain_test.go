@@ -68,6 +68,7 @@ type fakeSession struct {
 
 	onlineErr   error
 	onlineCalls int
+	onSend      func()
 }
 
 func (s *fakeSession) Online(ctx context.Context) error {
@@ -84,6 +85,9 @@ func (s *fakeSession) Group(ctx context.Context, jid string) (Group, error) {
 func (s *fakeSession) SendText(ctx context.Context, jid, text string) (string, error) {
 	body := contestName(text)
 	s.rec.add("send %s %s", jid, body)
+	if s.onSend != nil {
+		s.onSend()
+	}
 	if err := s.sendErr[body]; err != nil {
 		return s.sendID[body], err
 	}
@@ -523,6 +527,80 @@ func TestContextDoneBeforeSendAcksFailedWithoutSending(t *testing.T) {
 	wantResults(t, h.ack(t).Results,
 		outbox.Result{Key: "k1", Status: outbox.StatusFailed, Error: "context canceled"},
 		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "not attempted"})
+}
+
+func TestItemPastItsDeadlineIsAckedFailedWithoutSendingAndOthersAreSent(t *testing.T) {
+	h := newHarness(withDeadline(item("k1", "first"), "2026-11-07T13:19:59Z"), item("k2", "second"))
+	err := h.d.Run(context.Background())
+	if !errors.Is(err, ErrDeadlinePassed) {
+		t.Fatalf("Run: got %v, want ErrDeadlinePassed", err)
+	}
+	if h.sess.sent[0] != "second" || len(h.sess.sent) != 1 || h.rec.index("send "+target+" first") >= 0 {
+		t.Errorf("sent: %v", h.rec.events)
+	}
+	if _, ok := h.ledger.entries["k1"]; ok {
+		t.Error("late item recorded in ledger")
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusFailed, Error: "deadline passed"},
+		outbox.Result{Key: "k2", Status: outbox.StatusSent, MessageID: "MSG1"})
+	if !strings.Contains(h.out.String(), "deadline passed k1") {
+		t.Errorf("log:\n%s", h.out.String())
+	}
+	s := h.summary.String()
+	for _, want := range []string{"1 reminder(s) not delivered", "### `k1`", "Reason: `deadline passed`", "```\n" + h.ob.items[0].Text + "\n```"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("summary missing %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestItemPastItsDeadlineDoesNotHideALaterSendError(t *testing.T) {
+	h := newHarness(withDeadline(item("k1", "first"), "2026-11-07T13:19:59Z"), item("k2", "second"), item("k3", "third"))
+	h.sess.sendErr = map[string]error{"second": fmt.Errorf("send: %w", errLoggedOut)}
+	err := h.d.Run(context.Background())
+	if !errors.Is(err, ErrDeadlinePassed) || !errors.Is(err, errLoggedOut) {
+		t.Fatalf("Run: got %v, want ErrDeadlinePassed and errLoggedOut", err)
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusFailed, Error: "deadline passed"},
+		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "logged out"},
+		outbox.Result{Key: "k3", Status: outbox.StatusFailed, Error: "not attempted"})
+}
+
+func TestContextDoneBeforeALateItemGivesTheContextFailure(t *testing.T) {
+	h := newHarness(withDeadline(item("k1", "first"), "2026-11-07T13:19:59Z"))
+	ctx, cancel := context.WithCancel(context.Background())
+	h.d.Dial = func(context.Context) (Session, error) {
+		cancel()
+		return h.sess, nil
+	}
+	err := h.d.Run(ctx)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrDeadlinePassed) {
+		t.Fatalf("Run: got %v, want context.Canceled only", err)
+	}
+	wantResults(t, h.ack(t).Results, outbox.Result{Key: "k1", Status: outbox.StatusFailed, Error: "context canceled"})
+}
+
+func TestItemAtItsDeadlineIsSent(t *testing.T) {
+	h := newHarness(withDeadline(item("k1", "first"), "2026-11-07T13:20:00Z"))
+	if err := h.d.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	wantResults(t, h.ack(t).Results, outbox.Result{Key: "k1", Status: outbox.StatusSent, MessageID: "MSG1"})
+}
+
+func TestDeadlineIsCheckedAtEachSend(t *testing.T) {
+	h := newHarness(withDeadline(item("k1", "first"), "2026-11-07T13:20:30Z"), withDeadline(item("k2", "second"), "2026-11-07T13:20:30Z"))
+	now := fixedNow
+	h.d.Now = func() time.Time { return now }
+	h.sess.onSend = func() { now = now.Add(time.Minute) }
+	if err := h.d.Run(context.Background()); !errors.Is(err, ErrDeadlinePassed) {
+		t.Fatalf("Run: got %v, want ErrDeadlinePassed", err)
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusSent, MessageID: "MSG1"},
+		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "deadline passed"})
 }
 
 func TestLedgerWriteFailureStopsFurtherSends(t *testing.T) {

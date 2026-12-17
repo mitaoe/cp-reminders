@@ -20,6 +20,7 @@ var (
 	ErrNotAnnouncements = errors.New("target is not a community announcements group")
 	ErrNotAdmin         = errors.New("sender is not an admin of the target group")
 	ErrUnconfirmed      = errors.New("delivery not confirmed")
+	ErrDeadlinePassed   = errors.New("deadline passed")
 
 	errNotAttempted = errors.New("not attempted: an earlier step failed")
 )
@@ -146,7 +147,9 @@ func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []ou
 		failFrom(0, err)
 		return err
 	}
+	var late error
 	defer func() {
+		err = errors.Join(late, err)
 		if cerr := sess.Close(); cerr != nil {
 			err = errors.Join(err, fmt.Errorf("close session: %w", cerr))
 		}
@@ -169,6 +172,12 @@ func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []ou
 		}
 		var id string
 		sendErr := ctx.Err()
+		if sendErr == nil && d.pastDeadline(it) {
+			results[i] = failedResult(it.Key, ErrDeadlinePassed)
+			late = errors.Join(late, fmt.Errorf("skip %s: %w", it.Key, ErrDeadlinePassed))
+			d.logf("deadline passed %s", it.Key)
+			continue
+		}
 		if sendErr == nil {
 			id, sendErr = sess.SendText(ctx, d.Target, it.Text)
 		}
@@ -196,6 +205,11 @@ func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []ou
 		}
 	}
 	return nil
+}
+
+func (d *Drainer) pastDeadline(it outbox.Item) bool {
+	deadline, _ := time.Parse(time.RFC3339, it.DeadlineUTC)
+	return d.now().After(deadline)
 }
 
 func (d *Drainer) checkTarget(ctx context.Context, sess Session) error {

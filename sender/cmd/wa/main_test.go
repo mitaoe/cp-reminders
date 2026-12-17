@@ -26,6 +26,8 @@ import (
 	"cp-reminders/sender/internal/state"
 )
 
+const testDeadline = "2999-01-01T00:00:00Z"
+
 func testReminder(name string) string {
 	return reminder.Reminder{
 		Platform: "Codeforces",
@@ -221,7 +223,7 @@ func TestDrainEmptyOutboxDoesNotTouchState(t *testing.T) {
 }
 
 func TestDrainWithoutSessionAcksFailedAndWritesSummary(t *testing.T) {
-	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("Codeforces Round starts in 75 min"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: "2026-11-07T14:25:00Z"})
+	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("Codeforces Round starts in 75 min"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: testDeadline})
 	summaryPath := filepath.Join(t.TempDir(), "summary.md")
 	env := f.env(t, map[string]string{envStepSummary: summaryPath})
 	err := run(context.Background(), []string{"drain", "--state", t.TempDir(), "--jitter", "0s"}, env, io.Discard)
@@ -257,7 +259,7 @@ func (s *groupOnlySession) Online(context.Context) error { return nil }
 func (s *groupOnlySession) Close() error { return nil }
 
 func TestDrainRefusesNonAnnouncementsTarget(t *testing.T) {
-	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: "2026-11-07T14:25:00Z"})
+	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: testDeadline})
 	d, _, err := newDrainer([]string{"--state", t.TempDir(), "--jitter", "0s"}, f.env(t, nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +290,7 @@ func (s *releasingSession) Release() error {
 }
 
 func TestDrainReleasesTheSessionAfterTheAck(t *testing.T) {
-	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: "2026-11-07T14:25:00Z"})
+	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: testDeadline})
 	d, _, err := newDrainer([]string{"--state", t.TempDir(), "--jitter", "0s"}, f.env(t, nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +310,7 @@ func TestDrainReleasesTheSessionAfterTheAck(t *testing.T) {
 }
 
 func TestDrainReleasesTheSessionWhenTheRunFails(t *testing.T) {
-	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: "2026-11-07T14:25:00Z"})
+	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: testDeadline})
 	d, _, err := newDrainer([]string{"--state", t.TempDir(), "--jitter", "0s"}, f.env(t, nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)

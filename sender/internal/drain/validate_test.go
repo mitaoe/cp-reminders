@@ -1,6 +1,7 @@
 package drain
 
 import (
+	"strings"
 	"testing"
 
 	"cp-reminders/sender/internal/outbox"
@@ -25,6 +26,11 @@ func rawItem(key, text string) outbox.Item {
 	return outbox.Item{Key: key, Text: text, StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: "2026-11-07T14:25:00Z"}
 }
 
+func withDeadline(it outbox.Item, deadline string) outbox.Item {
+	it.DeadlineUTC = deadline
+	return it
+}
+
 func contestName(text string) string {
 	if r, err := reminder.Parse(text); err == nil {
 		return r.Name
@@ -43,6 +49,10 @@ func TestValidateItems(t *testing.T) {
 		{"not a reminder", []outbox.Item{item("a", "ok"), rawItem("b", "join evil.com")}, []bool{false, true}},
 		{"empty key", []outbox.Item{item("", "hi")}, []bool{true}},
 		{"duplicate key", []outbox.Item{item("a", "hi"), item("a", "again")}, []bool{false, true}},
+		{"deadline with milliseconds", []outbox.Item{withDeadline(item("a", "hi"), "2026-11-07T14:25:00.000Z")}, []bool{false}},
+		{"empty deadline", []outbox.Item{withDeadline(item("a", "hi"), "")}, []bool{true}},
+		{"deadline without a zone", []outbox.Item{withDeadline(item("a", "hi"), "2026-11-07T14:25:00")}, []bool{true}},
+		{"deadline that is not a time", []outbox.Item{item("a", "ok"), withDeadline(item("b", "hi"), "soon")}, []bool{false, true}},
 		{"too many items", []outbox.Item{item("1", "x"), item("2", "x"), item("3", "x"), item("4", "x"), item("5", "x"), item("6", "x")}, []bool{true, true, true, true, true, true}},
 		{"max items ok", []outbox.Item{item("1", "x"), item("2", "x"), item("3", "x"), item("4", "x"), item("5", "x")}, []bool{false, false, false, false, false}},
 	}
@@ -58,6 +68,17 @@ func TestValidateItems(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestValidateItemsRefusesAnUnparsableDeadlineWithAFixedMessage(t *testing.T) {
+	const raw = "tomorrow-morning-12345"
+	errs := ValidateItems([]outbox.Item{withDeadline(item("a", "hi"), raw)})
+	if errs[0] == nil || errs[0].Error() != "deadline is not an RFC 3339 time" {
+		t.Fatalf("got %v, want the fixed message", errs[0])
+	}
+	if strings.Contains(errs[0].Error(), raw) {
+		t.Errorf("error echoes the deadline: %v", errs[0])
 	}
 }
 

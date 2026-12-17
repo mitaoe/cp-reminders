@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"cp-reminders/sender/internal/outbox"
 	"cp-reminders/sender/internal/reminder"
@@ -44,6 +45,9 @@ func validateItem(it outbox.Item, duplicate bool) error {
 		return errors.New("empty key")
 	case duplicate:
 		return errors.New("duplicate key in claim")
+	}
+	if _, err := time.Parse(time.RFC3339, it.DeadlineUTC); err != nil {
+		return errors.New("deadline is not an RFC 3339 time")
 	}
 	_, err := reminder.Parse(it.Text)
 	return err
