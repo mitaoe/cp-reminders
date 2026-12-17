@@ -334,6 +334,22 @@ test("reminder key identifies the contest, whatever its source or start time", (
   expect(reminderKey(c)).toBe("2|https://www.codechef.com/START264");
 });
 
+describe("reminder key of one contest page in different URL shapes", () => {
+  test.each([
+    [1, "1|https://codeforces.com/contests/2290", ["https://codeforces.com/contests/2290", "https://codeforces.com/contest/2290", "http://codeforces.com/contest/2290/", "https://www.codeforces.com/contests/2290/"]],
+    [2, "2|https://www.codechef.com/START264", ["https://www.codechef.com/START264", "https://codechef.com/START264", "http://www.codechef.com/START264/"]],
+    [93, "93|https://atcoder.jp/contests/abc484", ["https://atcoder.jp/contests/abc484", "https://atcoder.jp/contests/abc484/", "http://www.atcoder.jp/contests/abc484"]],
+    [102, "102|https://leetcode.com/contest/weekly-contest-527/", ["https://leetcode.com/contest/weekly-contest-527", "https://leetcode.com/contest/weekly-contest-527/", "http://www.leetcode.com/contest/weekly-contest-527"]],
+  ])("resource %i is %s", (resource_id, key, hrefs) => {
+    for (const href of hrefs) expect(reminderKey({ ...past[0]!, resource_id, href })).toBe(key);
+  });
+
+  test("a contest without a contest link keeps its raw href", () => {
+    const href = "https://codeforces.com/blog/entry/150813";
+    expect(reminderKey({ ...past[0]!, resource_id: 1, href })).toBe(`1|${href}`);
+  });
+});
+
 describe("tips", () => {
   const morning = byEvent("Weekly Contest 527");
   const evening = byEvent("Biweekly Contest 195");
@@ -352,6 +368,22 @@ describe("tips", () => {
       expect(pool).toContain(tipOf(c));
       expect(tipOf({ ...c })).toBe(tipOf(c));
     }
+  });
+
+  test("a pooled rule gives one contest the same line in every URL shape of its page", () => {
+    const hrefs = [
+      "https://atcoder.jp/contests/abc484",
+      "https://atcoder.jp/contests/abc484/",
+      "http://atcoder.jp/contests/abc484",
+      "https://www.atcoder.jp/contests/abc484",
+      "http://www.atcoder.jp/contests/abc484/",
+    ];
+    expect(new Set(hrefs.map((href) => tipOf({ ...abc, href }))).size).toBe(1);
+  });
+
+  test("an override keyed on the contest link applies when the href has a different shape", () => {
+    const href = "http://www.atcoder.jp/contests/abc484/";
+    expect(formatReminder({ ...abc, href }, pooled, { "https://atcoder.jp/contests/abc484": "custom" })).toMatch(/Tip: custom$/);
   });
 
   test("a pooled rule spreads its lines across contests", () => {

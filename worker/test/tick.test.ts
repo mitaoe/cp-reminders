@@ -117,6 +117,18 @@ describe("runTick: queueing", () => {
     expect(await getReminder(reminderKey(rescheduled))).toMatchObject({ start_utc: isoUtc(movedStart), status: "queued" });
   });
 
+  it("queues a contest once when a refresh inside the window changes only the shape of its href", async () => {
+    let listed = targetInFixtures;
+    const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: [listed] }) });
+    const fetchedAt = NOW - 30 * MIN;
+    await runTick(env, fetchedAt, fetcher);
+    expect((await runTick(env, NOW, fetcher)).queued).toBe(1);
+    listed = { ...targetInFixtures, href: targetInFixtures.href.replace("https://", "http://www.") + "/" };
+    const refresh = await runTick(env, fetchedAt + SNAPSHOT_TTL_MS, fetcher);
+    expect(refresh).toMatchObject({ fetched: true, queued: 0 });
+    expect(await count()).toBe(1);
+  });
+
   it("keeps queueing from the previous snapshot when every source fails", async () => {
     const { fetcher: ok } = mockFetch();
     await runTick(env, NOW - 2 * SNAPSHOT_TTL_MS, ok);

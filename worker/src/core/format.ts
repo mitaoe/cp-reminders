@@ -146,7 +146,8 @@ function fnv1a(s: string): number {
 }
 
 function pickTip(c: Contest, tips: readonly Tip[], overrides: TipOverrides = {}): string | undefined {
-  for (const key of [c.href, contestLink(c) ?? c.href]) {
+  const link = contestLink(c) ?? c.href;
+  for (const key of [c.href, link]) {
     if (Object.hasOwn(overrides, key)) return overrides[key] || undefined;
   }
   const platform = PLATFORM[c.resource_id];
@@ -157,7 +158,7 @@ function pickTip(c: Contest, tips: readonly Tip[], overrides: TipOverrides = {})
       (!t.startsBeforeIST || h * 60 + m < hhmmToMinutes(t.startsBeforeIST)) &&
       (!t.eventMatches || new RegExp(t.eventMatches, "i").test(c.event)),
   );
-  return tip?.texts.length ? tip.texts[fnv1a(c.href) % tip.texts.length] : undefined;
+  return tip?.texts.length ? tip.texts[fnv1a(link) % tip.texts.length] : undefined;
 }
 
 const HEADER = "🚨 Contest Reminder 🚨";

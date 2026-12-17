@@ -43,7 +43,7 @@ export function selectContests(list: readonly Contest[], rules: Rules): Contest[
   return rules.mergeCodeforcesDivs ? mergeCodeforcesDivs(kept) : kept;
 }
 
-export const reminderKey = (c: Contest): string => `${c.resource_id}|${c.href}`;
+export const reminderKey = (c: Contest): string => `${c.resource_id}|${contestLink(c) ?? c.href}`;
 
 export function reminderWindow(c: Contest, rules: Rules): ReminderWindow {
   const startMs = utcMs(c.start);
