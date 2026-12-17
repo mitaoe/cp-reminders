@@ -61,6 +61,7 @@ type fakeSession struct {
 	group    Group
 	groupErr error
 	sendErr  map[string]error
+	sendID   map[string]string
 	sent     []string
 	closeErr error
 	nextID   int
@@ -84,7 +85,7 @@ func (s *fakeSession) SendText(ctx context.Context, jid, text string) (string, e
 	body := contestName(text)
 	s.rec.add("send %s %s", jid, body)
 	if err := s.sendErr[body]; err != nil {
-		return "", err
+		return s.sendID[body], err
 	}
 	s.sent = append(s.sent, body)
 	s.nextID++
@@ -406,6 +407,122 @@ func TestSendErrorStopsAndReportsPartialSuccess(t *testing.T) {
 	if !strings.Contains(s, "second") || !strings.Contains(s, "third") || strings.Contains(s, "```\nfirst\n```") {
 		t.Errorf("summary:\n%s", s)
 	}
+}
+
+func TestUnconfirmedSendIsRecordedAsSentAndStopsFurtherSends(t *testing.T) {
+	h := newHarness(item("k1", "first"), item("k2", "second"))
+	h.sess.sendErr = map[string]error{"first": fmt.Errorf("send message: %w", ErrUnconfirmed)}
+	h.sess.sendID = map[string]string{"first": "MSGX"}
+	err := h.d.Run(context.Background())
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("Run: got %v, want ErrUnconfirmed", err)
+	}
+	if h.rec.index("send "+target+" second") >= 0 {
+		t.Error("kept sending after an unconfirmed send")
+	}
+	if e := h.ledger.entries["k1"]; e.MessageID != "MSGX" || !e.SentAt.Equal(fixedNow) {
+		t.Errorf("ledger entry: %+v", e)
+	}
+	if _, ok := h.ledger.entries["k2"]; ok {
+		t.Error("unattempted item recorded in ledger")
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusSent, MessageID: "MSGX"},
+		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "not attempted"})
+	if !strings.Contains(h.out.String(), "delivery unconfirmed k1 (message MSGX)") {
+		t.Errorf("log:\n%s", h.out.String())
+	}
+	s := h.summary.String()
+	for _, want := range []string{
+		"1 reminder(s) not delivered, 1 not confirmed",
+		"Delivery not confirmed; check the Announcements group",
+		"```\n" + h.ob.items[0].Text + "\n```", "MSGX",
+		"```\n" + h.ob.items[1].Text + "\n```",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("summary missing %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestUnconfirmedSendWithoutIDIsAckedFailed(t *testing.T) {
+	h := newHarness(item("k1", "first"), item("k2", "second"))
+	h.sess.sendErr = map[string]error{"first": fmt.Errorf("send message: %w", ErrUnconfirmed)}
+	err := h.d.Run(context.Background())
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("Run: got %v, want ErrUnconfirmed", err)
+	}
+	if len(h.ledger.entries) != 0 || h.rec.index("record k1") >= 0 {
+		t.Errorf("an item without a message ID was recorded: %v", h.ledger.entries)
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusFailed, Error: "send k1"},
+		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "not attempted"})
+	if s := h.summary.String(); strings.Contains(s, "Delivery not confirmed") || !strings.Contains(s, "2 reminder(s) not delivered") {
+		t.Errorf("summary:\n%s", s)
+	}
+}
+
+func TestPlainSendErrorWithIDIsAckedFailed(t *testing.T) {
+	h := newHarness(item("k1", "first"), item("k2", "second"))
+	h.sess.sendErr = map[string]error{"first": errors.New("send message: server rejected")}
+	h.sess.sendID = map[string]string{"first": "MSGX"}
+	if err := h.d.Run(context.Background()); err == nil || errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("Run: got %v, want a plain error", err)
+	}
+	if len(h.ledger.entries) != 0 || h.rec.index("record k1") >= 0 {
+		t.Errorf("a rejected item was recorded: %v", h.ledger.entries)
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusFailed, Error: "server rejected"},
+		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "not attempted"})
+	if s := h.summary.String(); strings.Contains(s, "Delivery not confirmed") || !strings.Contains(s, "2 reminder(s) not delivered") {
+		t.Errorf("summary:\n%s", s)
+	}
+}
+
+func TestLedgerWriteFailureAfterUnconfirmedSendBehavesAsAfterConfirmedSend(t *testing.T) {
+	h := newHarness(item("k1", "first"), item("k2", "second"))
+	h.sess.sendErr = map[string]error{"first": fmt.Errorf("send message: %w", ErrUnconfirmed)}
+	h.sess.sendID = map[string]string{"first": "MSGX"}
+	h.ledger.recordErr = errors.New("disk full")
+	err := h.d.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "after sending k1") || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("Run: got %v", err)
+	}
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Errorf("Run: got %v, want it to wrap ErrUnconfirmed", err)
+	}
+	if h.rec.index("send "+target+" second") >= 0 {
+		t.Error("kept sending after a ledger write failure")
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusSent, MessageID: "MSGX"},
+		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "not attempted"})
+	if s := h.summary.String(); !strings.Contains(s, "Delivery not confirmed") || !strings.Contains(s, "MSGX") {
+		t.Errorf("summary:\n%s", s)
+	}
+}
+
+func TestContextDoneBeforeSendAcksFailedWithoutSending(t *testing.T) {
+	h := newHarness(item("k1", "first"), item("k2", "second"))
+	ctx, cancel := context.WithCancel(context.Background())
+	h.d.Dial = func(context.Context) (Session, error) {
+		cancel()
+		return h.sess, nil
+	}
+	if err := h.d.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run: got %v, want context.Canceled", err)
+	}
+	if len(h.sess.sent) != 0 || h.rec.index("send "+target+" first") >= 0 {
+		t.Errorf("sent with a done context: %v", h.rec.events)
+	}
+	if len(h.ledger.entries) != 0 {
+		t.Errorf("ledger: %v", h.ledger.entries)
+	}
+	wantResults(t, h.ack(t).Results,
+		outbox.Result{Key: "k1", Status: outbox.StatusFailed, Error: "context canceled"},
+		outbox.Result{Key: "k2", Status: outbox.StatusFailed, Error: "not attempted"})
 }
 
 func TestLedgerWriteFailureStopsFurtherSends(t *testing.T) {

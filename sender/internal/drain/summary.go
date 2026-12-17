@@ -21,18 +21,21 @@ const (
 )
 
 type summary struct {
-	Err     error
-	Items   []outbox.Item
-	Results []outbox.Result
-	Invalid []error
-	AckErr  error
+	Err         error
+	Items       []outbox.Item
+	Results     []outbox.Result
+	Invalid     []error
+	AckErr      error
+	Unconfirmed []bool
 }
 
 func writeSummary(w io.Writer, s summary) error {
 	bw := bufio.NewWriter(w)
-	var manual, refused, unacked []int
+	var manual, unconfirmed, refused, unacked []int
 	for i, r := range s.Results {
 		switch {
+		case i < len(s.Unconfirmed) && s.Unconfirmed[i]:
+			unconfirmed = append(unconfirmed, i)
 		case r.Status == outbox.StatusSent:
 			if s.AckErr != nil {
 				unacked = append(unacked, i)
@@ -44,7 +47,11 @@ func writeSummary(w io.Writer, s summary) error {
 		}
 	}
 
-	fmt.Fprintf(bw, "## WhatsApp sender failed: %d reminder(s) not delivered\n\n", len(manual)+len(refused))
+	fmt.Fprintf(bw, "## WhatsApp sender failed: %d reminder(s) not delivered", len(manual)+len(refused))
+	if len(unconfirmed) > 0 {
+		fmt.Fprintf(bw, ", %d not confirmed", len(unconfirmed))
+	}
+	fmt.Fprint(bw, "\n\n")
 	fmt.Fprintf(bw, "Error: %s\n\n", errorCode(errText(s.Err)))
 	if len(s.Items) == 0 {
 		fmt.Fprint(bw, "No reminders were claimed in this run. Check the Worker's `/health`.\n\n")
@@ -55,6 +62,14 @@ func writeSummary(w io.Writer, s summary) error {
 			writeManual(bw, s.Items[i], s.Results[i])
 		}
 		writeNotListed(bw, len(manual))
+	}
+	if len(unconfirmed) > 0 {
+		fmt.Fprint(bw, "Delivery not confirmed; check the Announcements group and post these only if they are missing:\n\n")
+		for _, i := range listed(unconfirmed) {
+			writeManual(bw, s.Items[i], s.Results[i])
+			fmt.Fprintf(bw, "Message ID: %s\n\n", code(s.Results[i].MessageID))
+		}
+		writeNotListed(bw, len(unconfirmed))
 	}
 	if len(refused) > 0 {
 		fmt.Fprint(bw, "Refused by validation; not posted, and their texts are not shown:\n\n")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +11,9 @@ import (
 
 	"go.mau.fi/whatsmeow/types"
 
+	"cp-reminders/sender/internal/drain"
 	"cp-reminders/sender/internal/state"
+	"cp-reminders/sender/internal/wa"
 )
 
 type fakeClient struct {
@@ -286,7 +289,31 @@ func TestConnSendTextReturnsClientError(t *testing.T) {
 	c, fake, _, _ := newTestConn(t)
 	errSend := errors.New("send refused")
 	fake.sendErr = errSend
-	if _, err := c.SendText(context.Background(), announceJID, "hello"); !errors.Is(err, errSend) {
+	id, err := c.SendText(context.Background(), announceJID, "hello")
+	if !errors.Is(err, errSend) {
 		t.Fatalf("SendText: got %v, want %v", err, errSend)
+	}
+	if errors.Is(err, drain.ErrUnconfirmed) {
+		t.Errorf("a plain error was mapped to drain.ErrUnconfirmed: %v", err)
+	}
+	if id != "" {
+		t.Errorf("id: got %q, want empty", id)
+	}
+}
+
+func TestConnSendTextMapsUnconfirmedAndKeepsTheID(t *testing.T) {
+	c, fake, _, _ := newTestConn(t)
+	errAck := errors.New("timed out waiting for message send response")
+	fake.sentID = "3EB0ABCDEF"
+	fake.sendErr = fmt.Errorf("send message: %w", errors.Join(wa.ErrUnconfirmed, errAck))
+	id, err := c.SendText(context.Background(), announceJID, "hello")
+	if !errors.Is(err, drain.ErrUnconfirmed) {
+		t.Fatalf("SendText: got %v, want drain.ErrUnconfirmed", err)
+	}
+	if !strings.Contains(err.Error(), errAck.Error()) {
+		t.Errorf("SendText: got %q, want it to contain %q", err, errAck)
+	}
+	if id != "3EB0ABCDEF" {
+		t.Errorf("id: got %q, want %q", id, "3EB0ABCDEF")
 	}
 }

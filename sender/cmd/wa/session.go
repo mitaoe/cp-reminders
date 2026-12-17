@@ -95,5 +95,8 @@ func (c *conn) SendText(ctx context.Context, jid, text string) (string, error) {
 		return "", fmt.Errorf("parse %s: %w", envAnnounceJID, err)
 	}
 	id, err := c.cli.SendText(ctx, target, text)
+	if errors.Is(err, wa.ErrUnconfirmed) {
+		err = fmt.Errorf("%w: %w", drain.ErrUnconfirmed, err)
+	}
 	return string(id), err
 }

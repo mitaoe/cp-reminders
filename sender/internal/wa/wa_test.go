@@ -3,11 +3,14 @@ package wa
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -224,6 +227,77 @@ func TestTextMessageIsPlainConversationWithoutPreview(t *testing.T) {
 	}
 	if want := (&waE2E.Message{Conversation: proto.String(text)}); !proto.Equal(msg, want) {
 		t.Errorf("message has fields beyond Conversation: %v", msg)
+	}
+}
+
+func TestSendOutcome(t *testing.T) {
+	const id = types.MessageID("3EB0ABCDEF")
+	errClient := errors.New("stream error")
+	tests := []struct {
+		name        string
+		err         error
+		clientErr   error
+		unconfirmed bool
+	}{
+		{"ack timeout", whatsmeow.ErrMessageTimedOut, nil, true},
+		{"wrapped ack timeout", fmt.Errorf("send: %w", whatsmeow.ErrMessageTimedOut), nil, true},
+		{"context canceled", context.Canceled, nil, true},
+		{"context deadline exceeded", context.DeadlineExceeded, nil, true},
+		{"wrapped context canceled", fmt.Errorf("send: %w", context.Canceled), nil, true},
+		{"message send disconnected", &whatsmeow.DisconnectedError{Action: "message send"}, nil, true},
+		{"message send retry disconnected", &whatsmeow.DisconnectedError{Action: "message send (retry)"}, nil, true},
+		{"wrapped message send disconnected", fmt.Errorf("send: %w", &whatsmeow.DisconnectedError{Action: "message send"}), nil, true},
+		{"info query disconnected", &whatsmeow.DisconnectedError{Action: "info query"}, nil, false},
+		{"info query retry disconnected", &whatsmeow.DisconnectedError{Action: "info query (retry)"}, nil, false},
+		{"wrapped info query disconnected", fmt.Errorf("send: %w", &whatsmeow.DisconnectedError{Action: "info query"}), nil, false},
+		{"not connected after the write", whatsmeow.ErrNotConnected, nil, true},
+		{"socket closed after the write", socket.ErrSocketClosed, nil, true},
+		{"not connected before the write", fmt.Errorf("failed to send message node: %w", whatsmeow.ErrNotConnected), nil, false},
+		{"socket closed before the write", fmt.Errorf("failed to send message node: %w", socket.ErrSocketClosed), nil, false},
+		{"joined ambiguous", errors.Join(errors.New("other"), whatsmeow.ErrMessageTimedOut), nil, true},
+		{"ambiguous with client error", whatsmeow.ErrMessageTimedOut, errClient, true},
+		{"server rejected", whatsmeow.ErrServerReturnedError, nil, false},
+		{"wrapped server rejected", fmt.Errorf("send: %w", whatsmeow.ErrServerReturnedError), nil, false},
+		{"not logged in", whatsmeow.ErrNotLoggedIn, nil, false},
+		{"plain error", errors.New("boom"), nil, false},
+		{"plain with client error", errors.New("boom"), errClient, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotID, err := sendOutcome(id, tt.err, tt.clientErr)
+			if err == nil {
+				t.Fatal("sendOutcome returned no error")
+			}
+			if !errors.Is(err, tt.err) {
+				t.Errorf("error %q does not wrap %q", err, tt.err)
+			}
+			if tt.clientErr != nil && !errors.Is(err, tt.clientErr) {
+				t.Errorf("error %q does not wrap the client error %q", err, tt.clientErr)
+			}
+			if got := errors.Is(err, ErrUnconfirmed); got != tt.unconfirmed {
+				t.Errorf("errors.Is(ErrUnconfirmed): got %v, want %v", got, tt.unconfirmed)
+			}
+			wantID := types.MessageID("")
+			if tt.unconfirmed {
+				wantID = id
+			}
+			if gotID != wantID {
+				t.Errorf("id: got %q, want %q", gotID, wantID)
+			}
+			if !strings.HasPrefix(err.Error(), "send message: ") {
+				t.Errorf("error %q lacks the send message prefix", err)
+			}
+		})
+	}
+}
+
+func TestSendOutcomeSuccessIgnoresClientError(t *testing.T) {
+	gotID, err := sendOutcome("3EB0ABCDEF", nil, errors.New("stream error"))
+	if err != nil {
+		t.Fatalf("sendOutcome: %v", err)
+	}
+	if gotID != "3EB0ABCDEF" {
+		t.Errorf("id: got %q, want %q", gotID, "3EB0ABCDEF")
 	}
 }
 

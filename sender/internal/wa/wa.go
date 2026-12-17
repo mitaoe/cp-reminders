@@ -12,4 +12,5 @@ var (
 	ErrConnectTimeout     = errors.New("whatsapp: timed out waiting for connection")
 	ErrPairing            = errors.New("whatsapp: pairing failed")
 	ErrPasskeyUnsupported = errors.New("whatsapp: passkey pairing is not supported; use QR or --phone")
+	ErrUnconfirmed        = errors.New("whatsapp: the message may have reached the group")
 )

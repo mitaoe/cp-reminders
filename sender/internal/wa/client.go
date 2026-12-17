@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/socket"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -64,10 +66,23 @@ func (c *Client) SendText(ctx context.Context, to types.JID, text string) (types
 		return "", err
 	}
 	resp, err := c.SendMessage(ctx, to, textMessage(text))
-	if err != nil {
-		return "", fmt.Errorf("send message: %w", errors.Join(err, c.Err()))
+	return sendOutcome(resp.ID, err, c.Err())
+}
+
+func sendOutcome(id types.MessageID, err, clientErr error) (types.MessageID, error) {
+	if err == nil {
+		return id, nil
 	}
-	return resp.ID, nil
+	var disconnected *whatsmeow.DisconnectedError
+	if errors.Is(err, whatsmeow.ErrMessageTimedOut) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		err == whatsmeow.ErrNotConnected ||
+		err == socket.ErrSocketClosed ||
+		errors.As(err, &disconnected) && strings.HasPrefix(disconnected.Action, "message send") {
+		return id, fmt.Errorf("send message: %w: %w", ErrUnconfirmed, errors.Join(err, clientErr))
+	}
+	return "", fmt.Errorf("send message: %w", errors.Join(err, clientErr))
 }
 
 func textMessage(text string) *waE2E.Message {

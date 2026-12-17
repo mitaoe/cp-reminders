@@ -19,6 +19,7 @@ const ackTimeout = time.Minute
 var (
 	ErrNotAnnouncements = errors.New("target is not a community announcements group")
 	ErrNotAdmin         = errors.New("sender is not an admin of the target group")
+	ErrUnconfirmed      = errors.New("delivery not confirmed")
 
 	errNotAttempted = errors.New("not attempted: an earlier step failed")
 )
@@ -83,6 +84,7 @@ func (d *Drainer) Run(ctx context.Context) error {
 	results := make([]outbox.Result, len(items))
 	var pending []int
 	var failures []error
+	unconfirmed := make([]bool, len(items))
 	invalid := ValidateItems(items)
 	for i, verr := range invalid {
 		key := items[i].Key
@@ -107,7 +109,7 @@ func (d *Drainer) Run(ctx context.Context) error {
 		pending = pending[:budget]
 	}
 	if len(pending) > 0 {
-		if err := d.deliver(ctx, items, results, pending); err != nil {
+		if err := d.deliver(ctx, items, results, pending, unconfirmed); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -122,12 +124,12 @@ func (d *Drainer) Run(ctx context.Context) error {
 	}
 	runErr := errors.Join(failures...)
 	if runErr != nil {
-		d.report(summary{Err: runErr, Items: items, Results: results, Invalid: invalid, AckErr: ackErr})
+		d.report(summary{Err: runErr, Items: items, Results: results, Invalid: invalid, AckErr: ackErr, Unconfirmed: unconfirmed})
 	}
 	return runErr
 }
 
-func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []outbox.Result, pending []int) (err error) {
+func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []outbox.Result, pending []int, unconfirmed []bool) (err error) {
 	failFrom := func(n int, cause error) {
 		for _, i := range pending[n:] {
 			results[i] = failedResult(items[i].Key, cause)
@@ -165,18 +167,32 @@ func (d *Drainer) deliver(ctx context.Context, items []outbox.Item, results []ou
 			d.printText(it.Text)
 			continue
 		}
-		id, err := sess.SendText(ctx, d.Target, it.Text)
-		if err != nil {
-			err = fmt.Errorf("send %s: %w", it.Key, err)
+		var id string
+		sendErr := ctx.Err()
+		if sendErr == nil {
+			id, sendErr = sess.SendText(ctx, d.Target, it.Text)
+		}
+		isUnconfirmed := sendErr != nil && id != "" && errors.Is(sendErr, ErrUnconfirmed)
+		if sendErr != nil && !isUnconfirmed {
+			err = fmt.Errorf("send %s: %w", it.Key, sendErr)
 			results[i] = failedResult(it.Key, err)
 			failFrom(n+1, errNotAttempted)
 			return err
 		}
 		results[i] = outbox.Result{Key: it.Key, Status: outbox.StatusSent, MessageID: id}
-		d.logf("sent %s (message %s)", it.Key, id)
+		if isUnconfirmed {
+			unconfirmed[i] = true
+			d.logf("delivery unconfirmed %s (message %s)", it.Key, id)
+		} else {
+			d.logf("sent %s (message %s)", it.Key, id)
+		}
 		if err := d.Ledger.Record(state.Entry{Key: it.Key, SentAt: d.now().UTC(), MessageID: id}); err != nil {
 			failFrom(n+1, errNotAttempted)
-			return fmt.Errorf("after sending %s: %w", it.Key, err)
+			return fmt.Errorf("after sending %s: %w", it.Key, errors.Join(sendErr, err))
+		}
+		if isUnconfirmed {
+			failFrom(n+1, errNotAttempted)
+			return fmt.Errorf("send %s: %w", it.Key, sendErr)
 		}
 	}
 	return nil
