@@ -37,14 +37,12 @@ jobs:
           git -C state init --quiet --initial-branch=state
           git -C state remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          if git -C state -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --quiet --depth=1 origin state; then
-            git -C state checkout --quiet -B state FETCH_HEAD
-            echo "sha=$(git -C state rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          else
-            echo "state branch not found, starting empty"
-            git -C state checkout --quiet --orphan state
-            echo "sha=" >> "$GITHUB_OUTPUT"
+          if ! git -C state -c "http.extraheader=AUTHORIZATION: basic ${auth}" fetch --quiet --depth=1 origin state; then
+            echo "::error::could not fetch branch state"
+            exit 1
           fi
+          git -C state checkout --quiet -B state FETCH_HEAD
+          echo "sha=$(git -C state rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -107,7 +105,7 @@ jobs:
           GIT_CONFIG_GLOBAL: /dev/null
         run: |
           set -euo pipefail
-          [[ "$STATE_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "invalid state commit"; exit 1; }
+          [[ "$STATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid state commit"; exit 1; }
           src="${RUNNER_TEMP}/artifact"
           repo="${RUNNER_TEMP}/repo"
           git init --quiet --initial-branch=state "$repo"

@@ -162,6 +162,7 @@ Use the candidate whose `community` is the right community and whose line shows 
 | Message | Cause | Fix |
 |---|---|---|
 | `no session in state directory; run wa pair first` | Branch `state` is empty or not checked out at `--state`. | Check the path, or pair. |
+| `could not fetch branch state` | The run fails at "Fetch state branch" when branch `state` does not exist or GitHub cannot be reached. | The git error above it in the job log tells which: re-run the workflow, or pair if the branch was never created. |
 | `AGE_IDENTITY: invalid age identity`, `unseal …: identity did not match any of the recipients` | Wrong or truncated secret, or a session encrypted with another key. | Fix the secret, or pair again with the current key. |
 | `AGE_IDENTITY: age identity is not post-quantum; create one with wa keygen` | The secret holds a classic X25519 key (`AGE-SECRET-KEY-1…`), for example an old password-manager entry or a key made by `age-keygen -pq=false`. | Create a post-quantum key with `wa keygen` and rotate it as in [Pairing](#pairing). |
 | `whatsapp: logged out (reason: …)` | The device was removed on the phone, the phone went unused for 14 days, or WhatsApp revoked the session. | Pair again with `--force`. Claimed rows are acknowledged as `failed`; later runs retry them while attempts remain and their deadline has not passed. |
