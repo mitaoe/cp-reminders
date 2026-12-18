@@ -13,6 +13,7 @@ The Worker in `worker/` fetches contests, queues reminders in D1, wakes the send
 | `src/contests.ts` | Contest snapshot of the contests that start from 24 hours ago onward: clist, with the Codeforces API as fallback, and the count of upcoming contests without a contest link. |
 | `src/tick.ts` | One tick: refresh the snapshot, queue due reminders or record them as `no_contest_link` failures, record windows that lay entirely between the previous successful tick and this one as `missed_window`, expire, store the counts, wake. |
 | `src/reminders.ts` | Claim, acknowledgement, lease and expiry SQL. |
+| `src/state-fence.ts` | The `{session, generation}` state in `meta`: the read that refuses a claim carrying an older generation, and the conditional write an acknowledgement makes. |
 | `src/wake.ts` | `workflow_dispatch` of `send.yml`, debounced. |
 | `src/outbox.ts`, `src/admin.ts` | Request validation and handlers for the outbox and admin routes. |
 | `src/health.ts`, `src/badge.ts` | The reminder counts each tick stores in `meta`, and the public `/health` and `/badge` routes, which read only `meta`. |

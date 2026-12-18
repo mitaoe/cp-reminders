@@ -13,6 +13,7 @@ import {
   pendingStatement,
   sweepStatements,
 } from "../src/reminders.ts";
+import { storeStateStatements, storedStateStatement } from "../src/state-fence.ts";
 import { dueRow, insertStatement, missedRow } from "../src/tick.ts";
 import { MIN, NOW, TARGET, fixtureContests, resetDb, seedReminder } from "./helpers.ts";
 
@@ -23,6 +24,7 @@ const HISTORY = 300;
 const SMALL = 20;
 const DAY = 24 * 60 * MIN;
 const CLAIM_ID = "probe-claim";
+const STATE = { session: "probe-session", generation: 4 };
 
 const old = (i: number) => NOW - 2 * DAY - i * 60 * MIN;
 
@@ -58,6 +60,9 @@ const hotStatements: [string, () => D1PreparedStatement][] = [
   ["the sweep of lapsed claims out of attempts", () => sweepStatements(env.DB, NOW)[2]!],
   ["the claim", () => claimStatement(env.DB, CLAIM_ID, NOW)],
   ["an acknowledgement", () => ackStatement(env.DB, CLAIM_ID, { key: "held", status: "failed", error: "probe" }, NOW)],
+  ["the read of the stored state", () => storedStateStatement(env.DB)],
+  ["storing the generation of the state", () => storeStateStatements(env.DB, STATE)[0]!],
+  ["storing the session of the state", () => storeStateStatements(env.DB, STATE)[1]!],
   ["queueing a due reminder", () => insertStatement(env.DB, TARGET, dueRow(TARGET, tipRules, baseOverrides), NOW)],
   ["queueing a merged Div. 1 + Div. 2 reminder", () => insertStatement(env.DB, MERGED, dueRow(MERGED, tipRules, baseOverrides), NOW)],
   ["recording a missed window", () => insertStatement(env.DB, MISSED, missedRow(MISSED), NOW)],
@@ -129,6 +134,12 @@ describe("statements that run on every tick, send run or public request read a b
     it("the acknowledgement updates the reminder its claim holds", async () => {
       const ack = ackStatement(env.DB, CLAIM_ID, { key: "held", status: "failed", error: "probe" }, NOW);
       expect((await run(ack)).changes).toBe(1);
+    });
+
+    it("storing the state writes its generation and its session", async () => {
+      const [generation, session] = storeStateStatements(env.DB, STATE);
+      expect((await run(generation!)).changes).toBe(1);
+      expect((await run(session!)).changes).toBe(1);
     });
   });
 });

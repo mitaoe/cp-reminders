@@ -1,4 +1,5 @@
 import { isoUtc } from "./core/format.ts";
+import { type StateFence, storeStateStatements } from "./state-fence.ts";
 
 export interface ClaimedItem {
   key: string;
@@ -110,10 +111,20 @@ export function ackStatement(db: D1Database, claimId: string, r: AckResult, nowM
   }
 }
 
-export async function ackReminders(env: Env, claimId: string, results: AckResult[], nowMs: number): Promise<number> {
-  if (results.length === 0) return 0;
-  const outcomes = await env.DB.batch(results.map((r) => ackStatement(env.DB, claimId, r, nowMs)));
-  return outcomes.reduce((sum, o) => sum + o.meta.changes, 0);
+export async function ackReminders(
+  env: Env,
+  claimId: string,
+  results: AckResult[],
+  nowMs: number,
+  state?: StateFence,
+): Promise<number> {
+  const statements = [
+    ...results.map((r) => ackStatement(env.DB, claimId, r, nowMs)),
+    ...(state ? storeStateStatements(env.DB, state) : []),
+  ];
+  if (statements.length === 0) return 0;
+  const outcomes = await env.DB.batch(statements);
+  return outcomes.slice(0, results.length).reduce((sum, o) => sum + o.meta.changes, 0);
 }
 
 export async function hasPendingReminders(env: Env, nowMs: number): Promise<boolean> {
