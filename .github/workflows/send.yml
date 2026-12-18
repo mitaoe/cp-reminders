@@ -66,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           changed=false
-          if [ -d state/.git ] && [ -n "$(git -C state status --porcelain -- session.db.age sent.json)" ]; then
+          if [ -d state/.git ] && [ -n "$(git -C state status --porcelain -- session.db.age sent.json state.json)" ]; then
             changed=true
           fi
           echo "changed=${changed}" >> "$GITHUB_OUTPUT"
@@ -79,6 +79,7 @@ jobs:
           path: |
             state/session.db.age
             state/sent.json
+            state/state.json
           if-no-files-found: error
           retention-days: 1
 
@@ -110,7 +111,7 @@ jobs:
           repo="${RUNNER_TEMP}/repo"
           git init --quiet --initial-branch=state "$repo"
           files=()
-          for f in session.db.age sent.json; do
+          for f in session.db.age sent.json state.json; do
             if [ -L "$src/$f" ] || { [ -e "$src/$f" ] && [ ! -f "$src/$f" ]; }; then
               echo "not a regular file: $f"
               exit 1

@@ -96,12 +96,14 @@ func TestKeygenPrintsUsableIdentityAndRecipient(t *testing.T) {
 }
 
 type fakeWorker struct {
-	t      *testing.T
-	items  []outbox.Item
-	mu     sync.Mutex
-	claims int
-	acks   []outbox.AckRequest
-	srv    *httptest.Server
+	t        *testing.T
+	items    []outbox.Item
+	mu       sync.Mutex
+	claims   int
+	claimed  []outbox.ClaimRequest
+	acks     []outbox.AckRequest
+	conflict bool
+	srv      *httptest.Server
 }
 
 func newFakeWorker(t *testing.T, items ...outbox.Item) *fakeWorker {
@@ -116,6 +118,14 @@ func newFakeWorker(t *testing.T, items ...outbox.Item) *fakeWorker {
 		switch r.URL.Path {
 		case "/outbox/claim":
 			f.claims++
+			var req outbox.ClaimRequest
+			json.NewDecoder(r.Body).Decode(&req)
+			f.claimed = append(f.claimed, req)
+			if f.conflict {
+				w.WriteHeader(http.StatusConflict)
+				io.WriteString(w, `{"error":"stale state","generation":9}`)
+				return
+			}
 			json.NewEncoder(w).Encode(outbox.ClaimResponse{Items: f.items})
 		case "/outbox/ack":
 			var req outbox.AckRequest
@@ -271,6 +281,133 @@ func TestDrainRefusesNonAnnouncementsTarget(t *testing.T) {
 	}
 	if len(sess.sent) != 0 {
 		t.Errorf("sent to a non-announcements group: %v", sess.sent)
+	}
+}
+
+func announcementsSession() *groupOnlySession {
+	return &groupOnlySession{group: drain.Group{IsAnnouncements: true, IsAdmin: true}}
+}
+
+func TestDrainSendsTheStateFileWithTheClaimAndSavesTheNextGeneration(t *testing.T) {
+	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: testDeadline})
+	dir := t.TempDir()
+	path := filepath.Join(dir, state.FenceFile)
+	if err := os.WriteFile(path, []byte(`{"session":"abc","generation":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := newDrainer([]string{"--state", dir, "--jitter", "0s"}, f.env(t, nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Dial = func(context.Context) (drain.Session, error) {
+		if got, err := state.LoadFence(path); err != nil || got.Generation != 7 {
+			t.Errorf("state.json while sending: %+v, %v", got, err)
+		}
+		return announcementsSession(), nil
+	}
+	if err := d.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(f.claimed) != 1 || f.claimed[0].State == nil || *f.claimed[0].State != (outbox.State{Session: "abc", Generation: 7}) {
+		t.Errorf("claims: %+v", f.claimed)
+	}
+	if len(f.acks) != 1 || f.acks[0].State == nil || *f.acks[0].State != (outbox.State{Session: "abc", Generation: 8}) {
+		t.Errorf("acks: %+v", f.acks)
+	}
+	if got, err := state.LoadFence(path); err != nil || got != (state.Fence{Session: "abc", Generation: 8}) {
+		t.Errorf("state.json: got %+v, %v", got, err)
+	}
+}
+
+func TestDrainWithoutAStateFileStartsANewSession(t *testing.T) {
+	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: testDeadline})
+	dir := t.TempDir()
+	d, _, err := newDrainer([]string{"--state", dir, "--jitter", "0s"}, f.env(t, nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Dial = func(context.Context) (drain.Session, error) { return announcementsSession(), nil }
+	if err := d.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	first := f.claimed[0].State
+	if first == nil || len(first.Session) != 26 || first.Generation != 0 {
+		t.Fatalf("claim state: %+v", first)
+	}
+	if want := (outbox.State{Session: first.Session, Generation: 1}); f.acks[0].State == nil || *f.acks[0].State != want {
+		t.Errorf("ack state: got %+v, want %+v", f.acks[0].State, want)
+	}
+	if got, err := state.LoadFence(filepath.Join(dir, state.FenceFile)); err != nil || got != (state.Fence{Session: first.Session, Generation: 1}) {
+		t.Errorf("state.json: got %+v, %v", got, err)
+	}
+}
+
+func TestDrainRejectsAMalformedStateFileBeforeClaim(t *testing.T) {
+	f := newFakeWorker(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, state.FenceFile), []byte(`{"session":"","generation":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), []string{"drain", "--state", dir}, f.env(t, nil), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), state.FenceFile) {
+		t.Fatalf("drain: got %v", err)
+	}
+	if f.claims != 0 {
+		t.Error("claimed despite a malformed state file")
+	}
+}
+
+func TestDrainRefusedAsStaleDoesNotConnectOrChangeTheStateFile(t *testing.T) {
+	f := newFakeWorker(t, outbox.Item{Key: "k1", Text: testReminder("hi"), StartUTC: "2026-11-07T14:35:00Z", DeadlineUTC: testDeadline})
+	f.conflict = true
+	dir := t.TempDir()
+	path := filepath.Join(dir, state.FenceFile)
+	if err := state.WriteFence(path, state.Fence{Session: "abc", Generation: 7}); err != nil {
+		t.Fatal(err)
+	}
+	summaryPath := filepath.Join(t.TempDir(), "summary.md")
+	d, _, err := newDrainer([]string{"--state", dir, "--jitter", "0s"}, f.env(t, map[string]string{envStepSummary: summaryPath}), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Dial = func(context.Context) (drain.Session, error) {
+		t.Error("connected although the state is stale")
+		return nil, errors.New("unexpected dial")
+	}
+	if err := d.Run(context.Background()); !errors.As(err, new(*outbox.StaleStateError)) {
+		t.Fatalf("Run: got %v, want a StaleStateError", err)
+	}
+	if len(f.acks) != 0 {
+		t.Errorf("acked a refused claim: %+v", f.acks)
+	}
+	if got, err := state.LoadFence(path); err != nil || got != (state.Fence{Session: "abc", Generation: 7}) {
+		t.Errorf("state.json: got %+v, %v", got, err)
+	}
+	data, err := os.ReadFile(summaryPath)
+	if err != nil || !strings.Contains(string(data), "generation 9") || !strings.Contains(string(data), "generation 7") {
+		t.Errorf("summary: %s, %v", data, err)
+	}
+}
+
+func TestWriteNewFenceWritesAFreshSessionAtGenerationZeroEachTime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, state.FenceFile)
+	if err := state.WriteFence(path, state.Fence{Session: "old", Generation: 12}); err != nil {
+		t.Fatal(err)
+	}
+	var sessions []string
+	for range 2 {
+		if err := writeNewFence(dir); err != nil {
+			t.Fatalf("writeNewFence: %v", err)
+		}
+		got, err := state.LoadFence(path)
+		if err != nil || got.Generation != 0 || len(got.Session) != 26 || got.Session == "old" {
+			t.Fatalf("state.json: got %+v, %v", got, err)
+		}
+		sessions = append(sessions, got.Session)
+	}
+	if sessions[0] == sessions[1] {
+		t.Errorf("both calls wrote session %q", sessions[0])
 	}
 }
 

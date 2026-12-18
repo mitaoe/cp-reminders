@@ -44,6 +44,11 @@ func newDrainer(args []string, getenv func(string) string, out io.Writer) (*drai
 	if err != nil {
 		return nil, 0, err
 	}
+	fencePath := filepath.Join(*f.state, state.FenceFile)
+	fence, err := state.LoadFence(fencePath)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	log := f.logger()
 	d := &drain.Drainer{
@@ -56,6 +61,10 @@ func newDrainer(args []string, getenv func(string) string, out io.Writer) (*drai
 			return c, nil
 		},
 		Ledger: ledger,
+		Fence:  fence,
+		SaveFence: func(next state.Fence) error {
+			return state.WriteFence(fencePath, next)
+		},
 		Target: target,
 		DryRun: *dryRun,
 		Jitter: *jitter,

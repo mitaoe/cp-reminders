@@ -9,7 +9,7 @@ Run from the repository root as `go -C sender run ./cmd/wa <command>`; a relativ
 | Command | Behaviour | Connects to WhatsApp |
 |---|---|---|
 | `wa keygen` | Prints a post-quantum age identity (`AGE-SECRET-KEY-PQ-1…`, hybrid ML-KEM-768 and X25519) and its public key (`age1pq1…`). | No |
-| `wa pair --state DIR [--phone 91XXXXXXXXXX] [--force]` | Links a new device, by QR code or, with `--phone`, by an 8-character pairing code. Waits for the first login, stays connected 10 s, disconnects and writes `DIR/session.db.age`. Refuses to replace an existing session without `--force`. | Yes |
+| `wa pair --state DIR [--phone 91XXXXXXXXXX] [--force]` | Links a new device, by QR code or, with `--phone`, by an 8-character pairing code. Waits for the first login, stays connected 10 s, disconnects and writes `DIR/session.db.age` and a new `DIR/state.json` (a fresh session id at generation 0). Refuses to replace an existing session without `--force`. | Yes |
 | `wa groups --state DIR` | Lists joined groups with their community flags and our admin status, marks every community Announcements group with an `ANNOUNCEMENTS CANDIDATE:` line, and saves the session. | Yes |
 | `wa drain --state DIR [--jitter 90s] [--dry-run]` | One claim, deliver and acknowledge cycle ([Drain](#drain)). | Only when something is pending |
 
@@ -33,13 +33,14 @@ Exit codes: `0` on success, including an empty outbox; `1` on any failure; `2` o
 |---|---|
 | `session.db.age` | The whatsmeow SQLite store, encrypted to the public key of `AGE_IDENTITY`, so one secret both reads and writes it. Its second line is plain text and names the recipient type, `mlkem768x25519`, so the type can be checked without the key. Replaced atomically on every save. |
 | `sent.json` | The last 500 delivered reminders, and those sent without confirmation, as `{key, sentAt, messageId}`, written after every send. |
+| `state.json` | `{"session": "<random id>", "generation": <n>}`, plaintext. The session id is made by `wa pair` (26 random characters) and is 1 to 100 characters; the generation is a non-negative integer that `wa drain` raises by one after every run that opened the session. The Worker remembers the newest value it has been told about and refuses a claim from an older one ([Drain](#drain)). A missing file reads as a new random session id at generation 0; a file that is not valid JSON or holds a value out of range fails the run. Written atomically. |
 
 While a command runs, the decrypted database lives in a private temporary directory (`cp-reminders-wa-*`), which is removed on every exit path. Signal keys rotate on every connection, so once a session has been opened, every exit that disconnects re-encrypts it; only a failed pairing writes nothing.
 
 ## Drain
 
-1. Check the configuration before any network call: the shape of `ANNOUNCE_JID`, a valid `AGE_IDENTITY` and a readable `sent.json`.
-2. `POST /outbox/claim {claimId}` with a random `claimId`. A claim is never retried: a retry after a lost response would leave the first claim's rows waiting for their lease to expire.
+1. Check the configuration before any network call: the shape of `ANNOUNCE_JID`, a valid `AGE_IDENTITY`, a readable `sent.json` and a valid `state.json`.
+2. `POST /outbox/claim {claimId, state}` with a random `claimId` and the `{session, generation}` of `state.json`. A claim is never retried: a retry after a lost response would leave the first claim's rows waiting for their lease to expire. A `409` (`stale state`) means the Worker has been told about a newer generation of this session than branch `state` holds, so a run's state never reached the branch. The run fails before connecting, claims nothing and writes a job summary that gives both generations; recover as in [Troubleshooting](#troubleshooting).
 3. With no items, print `outbox empty` and exit without decrypting the session or connecting.
 4. Validate the items ([content checks](#content-checks)). A claim of more than 5 items is refused as a whole; each key must be non-empty and unique, each deadline must be an RFC 3339 time, and each text must be a reminder in the agreed format. Refused items are acknowledged as `rejected` and never sent; the Worker marks them `failed` without another attempt.
 5. Items whose key is already in `sent.json` are acknowledged as `sent` with the stored message ID and not sent again.
@@ -48,10 +49,11 @@ While a command runs, the decrypted database lives in a private temporary direct
 8. Check the target with `GetGroupInfo(ANNOUNCE_JID)`: it must be a community's default subgroup (`IsDefaultSubGroup`), and the sender must be admin or super admin, matched by phone-number JID or LID, ignoring device parts. Except in a dry run, announce the sender as available once, straight after the check and before the first message ([presence](#library-behaviour-the-code-depends-on)).
 9. Send each pending item as a plain text message (`waE2E.Message{Conversation: …}`), which carries no link preview, and record it in `sent.json` straight away. A context that has already ended fails the item as `failed` without sending it. An item whose deadline is before the current time is not sent: it is acknowledged as `failed` ("deadline passed"), `deadline passed <key>` is logged, the run fails, and sending goes on with the next item. The first send error or `sent.json` write error stops sending; the remaining items are reported as `failed` ("not attempted"). A send that may have reached the group without WhatsApp confirming it (the acknowledgement timed out, the context ended or the connection dropped while the message may have been written, and the library returned a message ID) is recorded in `sent.json` and acknowledged as `sent` with that ID like a confirmed one; it also stops sending, logs `delivery unconfirmed <key> (message <id>)` and fails the run.
 10. Announce the sender as unavailable if the available announcement succeeded, disconnect and encrypt a snapshot of the session, so the rotated keys are saved even if the acknowledgement hangs. The decrypted store stays open ([shutdown](#shutdown)).
-11. `POST /outbox/ack {claimId, results}`, retrying network errors, 5xx and 429 up to 3 attempts with 1 s and 2 s backoff, within its own 60-second budget.
-12. Release the session, whatever the result of the run: save it unless the most recent save succeeded, then close the store and remove the decrypted copy.
+11. If the run connected, write `state.json` with the generation raised by one, whether the sends succeeded or not. This happens after the session is saved and before the acknowledgement. A failed write fails the run and the acknowledgement carries no `state`, so the Worker never gets ahead of the branch. A run that did not connect (empty outbox, nothing to send, a refused claim, or a connection failure) leaves `state.json` unchanged.
+12. `POST /outbox/ack {claimId, results, state}`, where `state` is the new `{session, generation}` written in step 11 and is left out when none was written. The Worker stores it when nothing is stored, the session differs or the generation is higher, and never lowers a stored generation. The request is retried on network errors, 5xx and 429, up to 3 attempts with 1 s and 2 s backoff, within its own 60-second budget; a `4xx` is not retried.
+13. Release the session, whatever the result of the run: save it unless the most recent save succeeded, then close the store and remove the decrypted copy.
 
-Any failure (refused item, daily limit, connect, logged out, stream replaced, temporary ban, refused target, send, acknowledgement or session save) exits with code 1 and writes the job summary.
+Any failure (stale state, refused item, daily limit, connect, logged out, stream replaced, temporary ban, refused target, send, acknowledgement, or saving the session or `state.json`) exits with code 1 and writes the job summary.
 
 Each claimed item is acknowledged with one of three statuses:
 
@@ -61,7 +63,7 @@ Each claimed item is acknowledged with one of three statuses:
 | `rejected` | Refused by validation. | Marks the row `failed` at once, whatever attempts remain. |
 | `failed` | Valid, but not delivered: daily limit, deadline passed, connection or target failure, send error, not attempted. | Queues the row again while attempts remain, otherwise marks it `failed`. Each claim uses one of the 3 attempts. |
 
-`--dry-run` claims, connects, checks the target and prints the texts without applying the deadline check; it does not send, write `sent.json` or acknowledge, so the claimed rows return to the queue when their 10-minute lease expires.
+`--dry-run` claims, connects, checks the target and prints the texts without applying the deadline check; it does not send, write `sent.json` or `state.json`, or acknowledge, so the claimed rows return to the queue when their 10-minute lease expires.
 
 A failed announcement, including a missing push name, is logged as `presence skipped: …`, and the announcement never fails or skips a send and never changes a result, though a connection that stalls while announcing stalls the sends after it in the same way. An empty outbox and the daily limit never announce, since they never connect, and a dry run never announces.
 
@@ -143,9 +145,9 @@ The paired number must be an admin of the community so that it can post in Annou
    - `go -C sender run ./cmd/wa pair --state ../../cp-reminders-state`, then on the phone: Linked devices → Link a device, and scan. Codes rotate; the window closes after about 160 seconds.
    - `go -C sender run ./cmd/wa pair --state ../../cp-reminders-state --phone 91XXXXXXXXXX` (international format without `+`), then on the phone: Linked devices → Link a device → Link with phone number instead, and enter the printed code.
 
-   Add `--force` when the worktree already holds a session, and remove the previous device from the phone's linked devices first. Wait for `session saved to …`.
+   Add `--force` when the worktree already holds a session, and remove the previous device from the phone's linked devices first. Wait for `session saved to …`; `state.json` is written with it, with a new session id at generation 0, also when `--force` replaces a session.
 5. Find the Announcements JID with `go -C sender run ./cmd/wa groups --state ../../cp-reminders-state` ([below](#announcements-jid)) and store it as the secret `ANNOUNCE_JID` of the deployment repository.
-6. Commit `session.db.age` on branch `state`, push it to the deployment repository (`git push origin state`), and remove the worktree with `git worktree remove ../cp-reminders-state`. Only the workflow may use the session from then on: two clients with the same keys end in `StreamReplaced`.
+6. Commit `session.db.age` and `state.json` on branch `state` (`git add session.db.age state.json` in the worktree, then `git commit`), push them to the deployment repository (`git push origin state`), and remove the worktree with `git worktree remove ../cp-reminders-state`. Only the workflow may use the session from then on: two clients with the same keys end in `StreamReplaced`.
 
 ## Announcements JID
 
@@ -181,17 +183,33 @@ Use the candidate whose `community` is the right community and whose line shows 
 | `send <key>: delivery not confirmed: …`, and a summary section "Delivery not confirmed" | WhatsApp did not confirm the send: the acknowledgement timed out, the run's context ended or the connection dropped while the message may have been written. The message may or may not be in the group. It is recorded in `sent.json` and acknowledged as `sent`, so no later run posts it again, and the items after it were not attempted. | Open the Announcements group and post the listed text only if it is missing. The items after it are queued again while attempts remain. |
 | Summary says "delivered but not acknowledged" | The message was posted but `/outbox/ack` failed. | Nothing to post; the next run acknowledges it from `sent.json`. |
 | `outbox claim: HTTP 401` | `SENDER_TOKEN` differs between the Worker and GitHub. | Set the same value in both. |
+| `claim: outbox claim: stale state, stored generation N`, and a summary headed "branch `state` is older than the state the last run reported" | A run connected and acknowledged, but its state never reached branch `state`: its Persist State job failed or did not run, the run was cancelled before it, or the job was lost. The Worker holds a newer generation of the same session than `state.json` on the branch. Nothing was claimed or sent. | Follow [Recovering from a stale state](#recovering-from-a-stale-state). |
+
+### Recovering from a stale state
+
+Use the first of these that applies:
+
+1. Re-run the failed run's Persist State job while its artifact exists (1 day), as in [workflow.md](workflow.md#sendyml-drain-the-outbox). Branch `state` then holds the newest state and the next run passes.
+2. Otherwise pair again with `wa pair --force` ([Pairing](#pairing)). This is the safe choice: it makes a new session id, which the Worker does not compare with the one it holds, and a new login that does not depend on the older session.
+3. Only if the error names a generation and you accept continuing from the older state, set `generation` in `state.json` on branch `state` to that generation and push it. When the error names none, use step 1 or 2. The older session's keys may not work, in which case the next run fails as logged out and you pair again. `sent.json` lacks the latest sends, so a reminder whose acknowledgement was lost may be posted twice.
+4. As a last resort, when the value the Worker holds is wrong, delete it, from `worker/`: `pnpm exec wrangler d1 execute cp-reminders --remote --command "DELETE FROM meta WHERE k IN ('state_session','state_generation')"`. The next run is not checked, and its acknowledgement stores its state.
+
+The check has blind spots:
+
+- A missing `state.json` reads as a new session id, so the first run after it is not checked.
+- A rollback across a re-pair is not detected: the Worker holds the newest session id, and an older branch carries another one.
+- A run that is cancelled or lost before its acknowledgement succeeds, or whose acknowledgement failed and whose Persist State job failed as well, does not raise the generation the Worker holds, so a rollback of its state is not detected either.
 
 ## Code
 
 | Package | Responsibility |
 |---|---|
 | `cmd/wa` | Flags, environment, wiring, the groups table and the pairing prompts. |
-| `internal/drain` | Claim, validate, apply the daily limit, deliver and acknowledge, and the failure summary. Depends only on the `Outbox`, `Session` and `Ledger` interfaces, so it is tested with fakes. |
+| `internal/drain` | Claim, validate, apply the daily limit, deliver and acknowledge, and the failure summary. Depends only on the `Outbox`, `Session` and `Ledger` interfaces and the `state.json` save function, so it is tested with fakes. |
 | `internal/reminder` | The reminder format: `Parse` checks a text against it and returns its fields; `Reminder.String` writes one. |
-| `internal/outbox` | HTTP client for `/outbox/claim` and `/outbox/ack` with per-request timeouts and acknowledgement retries, and the three acknowledgement statuses. |
+| `internal/outbox` | HTTP client for `/outbox/claim` and `/outbox/ack` with per-request timeouts and acknowledgement retries, the three acknowledgement statuses, and the `stale state` error of a claim. |
 | `internal/redact` | Redacts WhatsApp IDs and long numbers from text, and wraps whatsmeow's and libsignal's loggers to do the same. |
-| `internal/state` | The age vault, the encrypted session store and the `sent.json` ledger. |
+| `internal/state` | The age vault, the encrypted session store, the `sent.json` ledger and the `state.json` generation. |
 | `internal/wa` | whatsmeow wrapper: fatal-event watcher, connect and wait, plain text sending, QR and phone pairing, admin check. |
 
 ```sh

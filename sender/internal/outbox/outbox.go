@@ -26,8 +26,14 @@ type Item struct {
 	DeadlineUTC string `json:"deadlineUtc"`
 }
 
+type State struct {
+	Session    string `json:"session"`
+	Generation int64  `json:"generation"`
+}
+
 type ClaimRequest struct {
 	ClaimID string `json:"claimId"`
+	State   *State `json:"state,omitempty"`
 }
 
 type ClaimResponse struct {
@@ -52,6 +58,7 @@ type Result struct {
 type AckRequest struct {
 	ClaimID string   `json:"claimId"`
 	Results []Result `json:"results"`
+	State   *State   `json:"state,omitempty"`
 }
 
 type StatusError struct {
@@ -66,6 +73,29 @@ func (e *StatusError) Error() string {
 
 func (e *StatusError) retryable() bool {
 	return e.Code == http.StatusTooManyRequests || e.Code >= 500
+}
+
+const UnknownGeneration = -1
+
+type StaleStateError struct {
+	Generation int64
+}
+
+func (e *StaleStateError) Error() string {
+	if e.Generation == UnknownGeneration {
+		return "outbox claim: stale state"
+	}
+	return fmt.Sprintf("outbox claim: stale state, stored generation %d", e.Generation)
+}
+
+func staleState(body string) *StaleStateError {
+	var parsed struct {
+		Generation *int64 `json:"generation"`
+	}
+	if json.Unmarshal([]byte(body), &parsed) != nil || parsed.Generation == nil || *parsed.Generation < 0 {
+		return &StaleStateError{Generation: UnknownGeneration}
+	}
+	return &StaleStateError{Generation: *parsed.Generation}
 }
 
 type Client struct {
@@ -86,9 +116,12 @@ func New(baseURL, token string) *Client {
 	}
 }
 
-func (c *Client) Claim(ctx context.Context, claimID string) ([]Item, error) {
+func (c *Client) Claim(ctx context.Context, claimID string, st State) ([]Item, error) {
 	var resp ClaimResponse
-	if err := c.post(ctx, "claim", ClaimRequest{ClaimID: claimID}, &resp); err != nil {
+	if err := c.post(ctx, "claim", ClaimRequest{ClaimID: claimID, State: &st}, &resp); err != nil {
+		if se, ok := errors.AsType[*StatusError](err); ok && se.Code == http.StatusConflict {
+			return nil, staleState(se.Body)
+		}
 		return nil, err
 	}
 	return resp.Items, nil

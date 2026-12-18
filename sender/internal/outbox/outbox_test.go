@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,8 @@ import (
 )
 
 const testToken = "s3cr3t-sender-token"
+
+var testState = State{Session: "session-1", Generation: 3}
 
 func newTestClient(url string) *Client {
 	c := New(url, testToken)
@@ -41,12 +44,13 @@ func TestClaimRequestAndResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	items, err := newTestClient(srv.URL+"/").Claim(context.Background(), "claim-1")
+	items, err := newTestClient(srv.URL+"/").Claim(context.Background(), "claim-1", testState)
 	if err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	if len(gotBody) != 1 || gotBody["claimId"] != "claim-1" {
-		t.Errorf("claim body: %v", gotBody)
+	wantBody := map[string]any{"claimId": "claim-1", "state": map[string]any{"session": "session-1", "generation": float64(3)}}
+	if !reflect.DeepEqual(gotBody, wantBody) {
+		t.Errorf("claim body: got %v, want %v", gotBody, wantBody)
 	}
 	want := Item{
 		Key:         "1|https://codeforces.com/contests/2000|2026-11-07T14:35:00Z",
@@ -64,7 +68,7 @@ func TestClaimEmpty(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, body)
 		}))
-		items, err := newTestClient(srv.URL).Claim(context.Background(), "c")
+		items, err := newTestClient(srv.URL).Claim(context.Background(), "c", testState)
 		srv.Close()
 		if err != nil || len(items) != 0 {
 			t.Errorf("body %s: got %v, %v", body, items, err)
@@ -80,7 +84,7 @@ func TestClaimIsNotRetried(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := newTestClient(srv.URL).Claim(context.Background(), "c")
+	_, err := newTestClient(srv.URL).Claim(context.Background(), "c", testState)
 	var se *StatusError
 	if !errors.As(err, &se) || se.Code != http.StatusInternalServerError {
 		t.Fatalf("Claim error: got %v, want StatusError 500", err)
@@ -98,8 +102,65 @@ func TestClaimRejectsMalformedJSON(t *testing.T) {
 		io.WriteString(w, `{"items":`)
 	}))
 	defer srv.Close()
-	if _, err := newTestClient(srv.URL).Claim(context.Background(), "c"); err == nil {
+	if _, err := newTestClient(srv.URL).Claim(context.Background(), "c", testState); err == nil {
 		t.Fatal("Claim accepted malformed JSON")
+	}
+}
+
+func TestClaimConflictIsStaleStateWithTheStoredGeneration(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusConflict)
+		io.WriteString(w, `{"error":"stale state","generation":9}`)
+	}))
+	defer srv.Close()
+
+	_, err := newTestClient(srv.URL).Claim(context.Background(), "c", testState)
+	stale, ok := errors.AsType[*StaleStateError](err)
+	if !ok || stale.Generation != 9 {
+		t.Fatalf("Claim: got %v, want a StaleStateError with generation 9", err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("claim requests: got %d, want 1", n)
+	}
+}
+
+func TestClaimConflictWithAnUnreadableBodyIsStaleStateWithAnUnknownGeneration(t *testing.T) {
+	for name, body := range map[string]string{
+		"garbage":           "<html>conflict</html>",
+		"empty":             "",
+		"no generation":     `{"error":"stale state"}`,
+		"string generation": `{"error":"stale state","generation":"9"}`,
+		"negative":          `{"error":"stale state","generation":-4}`,
+		"fractional":        `{"error":"stale state","generation":1.5}`,
+		"too large":         `{"error":"stale state","generation":1e30}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusConflict)
+				io.WriteString(w, body)
+			}))
+			defer srv.Close()
+
+			_, err := newTestClient(srv.URL).Claim(context.Background(), "c", testState)
+			stale, ok := errors.AsType[*StaleStateError](err)
+			if !ok || stale.Generation != UnknownGeneration {
+				t.Errorf("Claim: got %v, want a StaleStateError with an unknown generation", err)
+			}
+		})
+	}
+}
+
+func TestClaimClientErrorsOtherThanConflictAreNotStaleState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"state must be an object"}`, http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	_, err := newTestClient(srv.URL).Claim(context.Background(), "c", testState)
+	if _, ok := errors.AsType[*StaleStateError](err); err == nil || ok {
+		t.Fatalf("Claim: got %v, want a plain status error", err)
 	}
 }
 
@@ -110,7 +171,7 @@ func TestErrorBodyIsTruncatedToValidUTF8(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := newTestClient(srv.URL).Claim(context.Background(), "c")
+	_, err := newTestClient(srv.URL).Claim(context.Background(), "c", testState)
 	se, ok := errors.AsType[*StatusError](err)
 	if !ok {
 		t.Fatalf("Claim: got %v, want *StatusError", err)
@@ -152,6 +213,24 @@ func TestAckRequestBody(t *testing.T) {
 	got, _ := json.Marshal(raw)
 	if string(got) != want {
 		t.Errorf("ack body:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestAckRequestBodyCarriesState(t *testing.T) {
+	var raw map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&raw)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	next := State{Session: "session-1", Generation: 4}
+	if err := newTestClient(srv.URL).Ack(context.Background(), AckRequest{ClaimID: "c1", State: &next}); err != nil {
+		t.Fatalf("Ack: %v", err)
+	}
+	want := map[string]any{"session": "session-1", "generation": float64(4)}
+	if !reflect.DeepEqual(raw["state"], want) {
+		t.Errorf("ack state: got %v, want %v", raw["state"], want)
 	}
 }
 
@@ -211,18 +290,21 @@ func TestAckGivesUpAfterThreeAttempts(t *testing.T) {
 }
 
 func TestAckDoesNotRetryClientErrors(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		http.Error(w, "nope", http.StatusUnauthorized)
-	}))
-	defer srv.Close()
+	for _, code := range []int{http.StatusUnauthorized, http.StatusConflict} {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			http.Error(w, "nope", code)
+		}))
 
-	if err := newTestClient(srv.URL).Ack(context.Background(), AckRequest{ClaimID: "c"}); err == nil {
-		t.Fatal("Ack succeeded on 401")
-	}
-	if n := calls.Load(); n != 1 {
-		t.Errorf("ack requests: got %d, want 1", n)
+		err := newTestClient(srv.URL).Ack(context.Background(), AckRequest{ClaimID: "c"})
+		srv.Close()
+		if err == nil {
+			t.Fatalf("Ack succeeded on %d", code)
+		}
+		if n := calls.Load(); n != 1 {
+			t.Errorf("ack requests on %d: got %d, want 1", code, n)
+		}
 	}
 }
 
@@ -267,7 +349,7 @@ func TestRequestTimeout(t *testing.T) {
 	c := newTestClient(srv.URL)
 	c.RequestTimeout = 50 * time.Millisecond
 	start := time.Now()
-	_, err := c.Claim(context.Background(), "c")
+	_, err := c.Claim(context.Background(), "c", testState)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Claim: got %v, want deadline exceeded", err)
 	}

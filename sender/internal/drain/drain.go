@@ -26,7 +26,7 @@ var (
 )
 
 type Outbox interface {
-	Claim(ctx context.Context, claimID string) ([]outbox.Item, error)
+	Claim(ctx context.Context, claimID string, st outbox.State) ([]outbox.Item, error)
 	Ack(ctx context.Context, req outbox.AckRequest) error
 }
 
@@ -55,6 +55,8 @@ type Drainer struct {
 	Outbox       Outbox
 	Dial         Dialer
 	Ledger       Ledger
+	Fence        state.Fence
+	SaveFence    func(state.Fence) error
 	Target       string
 	DryRun       bool
 	Jitter       time.Duration
@@ -71,10 +73,14 @@ func (d *Drainer) Run(ctx context.Context) (err error) {
 		return err
 	}
 	claimID := d.newClaimID()
-	items, err := d.Outbox.Claim(ctx, claimID)
+	items, err := d.Outbox.Claim(ctx, claimID, outbox.State(d.Fence))
 	if err != nil {
 		err = fmt.Errorf("claim: %w", err)
-		d.report(summary{Err: err})
+		s := summary{Err: err}
+		if stale, ok := errors.AsType[*outbox.StaleStateError](err); ok {
+			s.Stale, s.Generation = stale, d.Fence.Generation
+		}
+		d.report(s)
 		return err
 	}
 	if len(items) == 0 {
@@ -131,7 +137,14 @@ func (d *Drainer) Run(ctx context.Context) (err error) {
 		return errors.Join(failures...)
 	}
 
-	ackErr := d.ack(ctx, claimID, results)
+	var next *outbox.State
+	if sess != nil {
+		var saveErr error
+		if next, saveErr = d.advanceFence(); saveErr != nil {
+			failures = append(failures, saveErr)
+		}
+	}
+	ackErr := d.ack(ctx, claimID, results, next)
 	if ackErr != nil {
 		failures = append(failures, ackErr)
 	}
@@ -239,10 +252,19 @@ func (d *Drainer) checkTarget(ctx context.Context, sess Session) error {
 	return nil
 }
 
-func (d *Drainer) ack(ctx context.Context, claimID string, results []outbox.Result) error {
+func (d *Drainer) advanceFence() (*outbox.State, error) {
+	next := state.Fence{Session: d.Fence.Session, Generation: d.Fence.Generation + 1}
+	if err := d.SaveFence(next); err != nil {
+		return nil, fmt.Errorf("save state generation: %w", err)
+	}
+	st := outbox.State(next)
+	return &st, nil
+}
+
+func (d *Drainer) ack(ctx context.Context, claimID string, results []outbox.Result, next *outbox.State) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ackTimeout)
 	defer cancel()
-	if err := d.Outbox.Ack(ctx, outbox.AckRequest{ClaimID: claimID, Results: results}); err != nil {
+	if err := d.Outbox.Ack(ctx, outbox.AckRequest{ClaimID: claimID, Results: results, State: next}); err != nil {
 		return fmt.Errorf("ack: %w", err)
 	}
 	d.logf("acked %d result(s)", len(results))

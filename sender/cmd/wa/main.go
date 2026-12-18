@@ -97,7 +97,7 @@ func newFlags(name string, out io.Writer, withState bool) *flags {
 	fs.SetOutput(out)
 	f := &flags{FlagSet: fs}
 	if withState {
-		f.state = fs.String("state", "", "state directory holding "+state.SessionFile+" and "+state.LedgerFile+" (required)")
+		f.state = fs.String("state", "", "state directory holding "+state.SessionFile+", "+state.LedgerFile+" and "+state.FenceFile+" (required)")
 		f.logLevel = fs.String("log-level", "WARN", "whatsmeow and libsignal log level: DEBUG, INFO, WARN or ERROR")
 	}
 	return f

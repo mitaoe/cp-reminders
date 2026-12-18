@@ -36,16 +36,18 @@ func (r *recorder) index(event string) int {
 }
 
 type fakeOutbox struct {
-	rec       *recorder
-	items     []outbox.Item
-	claimErr  error
-	ackErr    error
-	acks      []outbox.AckRequest
-	ackCtxErr error
+	rec         *recorder
+	items       []outbox.Item
+	claimErr    error
+	claimStates []outbox.State
+	ackErr      error
+	acks        []outbox.AckRequest
+	ackCtxErr   error
 }
 
-func (f *fakeOutbox) Claim(ctx context.Context, claimID string) ([]outbox.Item, error) {
+func (f *fakeOutbox) Claim(ctx context.Context, claimID string, st outbox.State) ([]outbox.Item, error) {
 	f.rec.add("claim %s", claimID)
+	f.claimStates = append(f.claimStates, st)
 	return f.items, f.claimErr
 }
 
@@ -143,12 +145,19 @@ type harness struct {
 	sess    *fakeSession
 	ledger  *fakeLedger
 	dialErr error
+	saves   []state.Fence
+	saveErr error
 	out     strings.Builder
 	summary strings.Builder
 	d       *Drainer
 }
 
-var fixedNow = time.Date(2026, 11, 7, 13, 20, 0, 0, time.UTC)
+var (
+	fixedNow   = time.Date(2026, 11, 7, 13, 20, 0, 0, time.UTC)
+	testFence  = state.Fence{Session: "session-1", Generation: 5}
+	nextFence  = outbox.State{Session: "session-1", Generation: 6}
+	staleError = &outbox.StaleStateError{Generation: 9}
+)
 
 func newHarness(items ...outbox.Item) *harness {
 	rec := &recorder{}
@@ -167,7 +176,16 @@ func newHarness(items ...outbox.Item) *harness {
 			}
 			return h.sess, nil
 		},
-		Ledger:       h.ledger,
+		Ledger: h.ledger,
+		Fence:  testFence,
+		SaveFence: func(f state.Fence) error {
+			rec.add("save %d", f.Generation)
+			if h.saveErr != nil {
+				return h.saveErr
+			}
+			h.saves = append(h.saves, f)
+			return nil
+		},
 		Target:       target,
 		Jitter:       90 * time.Second,
 		Out:          &h.out,
@@ -252,7 +270,7 @@ func TestSendsPendingItemsThenClosesThenAcks(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	order := []string{"claim claim-1", "sleep 30s", "dial", "group " + target, "online",
-		"send " + target + " first", "record k1", "send " + target + " second", "record k2", "close", "ack", "release"}
+		"send " + target + " first", "record k1", "send " + target + " second", "record k2", "close", "save 6", "ack", "release"}
 	if !slices.Equal(h.rec.events, order) {
 		t.Errorf("events:\n got %v\nwant %v", h.rec.events, order)
 	}
@@ -655,29 +673,29 @@ func TestSessionIsReleasedOnceAfterCloseWhateverTheOutcome(t *testing.T) {
 		setup func(h *harness)
 		want  []string
 	}{
-		{"success", func(h *harness) {}, []string{"close", "ack", "release"}},
+		{"success", func(h *harness) {}, []string{"close", "save 6", "ack", "release"}},
 		{"send failure", func(h *harness) {
 			h.sess.sendErr = map[string]error{"first": errLoggedOut}
-		}, []string{"close", "ack", "release"}},
+		}, []string{"close", "save 6", "ack", "release"}},
 		{"target check failure", func(h *harness) {
 			h.sess.group.IsAdmin = false
-		}, []string{"close", "ack", "release"}},
+		}, []string{"close", "save 6", "ack", "release"}},
 		{"ack failure", func(h *harness) {
 			h.ob.ackErr = errors.New("outbox ack: HTTP 502")
-		}, []string{"close", "ack", "release"}},
+		}, []string{"close", "save 6", "ack", "release"}},
 		{"unconfirmed send", func(h *harness) {
 			h.sess.sendErr = map[string]error{"first": ErrUnconfirmed}
 			h.sess.sendID = map[string]string{"first": "MSGX"}
-		}, []string{"close", "ack", "release"}},
+		}, []string{"close", "save 6", "ack", "release"}},
 		{"ledger failure", func(h *harness) {
 			h.ledger.recordErr = errors.New("disk full")
-		}, []string{"close", "ack", "release"}},
+		}, []string{"close", "save 6", "ack", "release"}},
 		{"deadline skip", func(h *harness) {
 			h.ob.items[0] = withDeadline(h.ob.items[0], "2026-11-07T13:19:59Z")
-		}, []string{"close", "ack", "release"}},
+		}, []string{"close", "save 6", "ack", "release"}},
 		{"close failure", func(h *harness) {
 			h.sess.closeErr = errors.New("save session: disk full")
-		}, []string{"close", "ack", "release"}},
+		}, []string{"close", "save 6", "ack", "release"}},
 		{"dry run", func(h *harness) {
 			h.d.DryRun = true
 		}, []string{"close", "release"}},
@@ -718,7 +736,7 @@ func TestSessionIsReleasedAfterCloseAndAckWhenTheRunContextIsDoneAfterDial(t *te
 	if err := h.d.Run(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run: got %v, want context.Canceled", err)
 	}
-	if got, want := h.rec.events[h.rec.index("dial"):], []string{"dial", "group " + target, "online", "close", "ack", "release"}; !slices.Equal(got, want) {
+	if got, want := h.rec.events[h.rec.index("dial"):], []string{"dial", "group " + target, "online", "close", "save 6", "ack", "release"}; !slices.Equal(got, want) {
 		t.Errorf("events from dial: got %v, want %v", got, want)
 	}
 }
@@ -732,7 +750,7 @@ func TestSessionReturnedWithADialErrorIsReleased(t *testing.T) {
 	if err := h.d.Run(context.Background()); !errors.Is(err, errLoggedOut) {
 		t.Fatalf("Run: got %v, want errLoggedOut", err)
 	}
-	if got, want := h.rec.events[h.rec.index("dial"):], []string{"dial", "ack", "release"}; !slices.Equal(got, want) {
+	if got, want := h.rec.events[h.rec.index("dial"):], []string{"dial", "save 6", "ack", "release"}; !slices.Equal(got, want) {
 		t.Errorf("events from dial: got %v, want %v", got, want)
 	}
 }

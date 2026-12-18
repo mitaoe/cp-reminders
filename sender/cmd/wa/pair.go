@@ -72,11 +72,19 @@ func runPair(ctx context.Context, args []string, getenv func(string) string, out
 		err = settleFor(ctx, cli, settleTime)
 	}
 	cli.Disconnect()
-	if cerr := sess.Commit(); cerr != nil {
+	cerr := sess.Commit()
+	if cerr == nil {
+		cerr = writeNewFence(*f.state)
+	}
+	if cerr != nil {
 		return errors.Join(err, cerr)
 	}
 	fmt.Fprintf(out, "session saved to %s\n", filepath.Join(*f.state, state.SessionFile))
 	return err
+}
+
+func writeNewFence(dir string) error {
+	return state.WriteFence(filepath.Join(dir, state.FenceFile), state.NewFence())
 }
 
 func settleFor(ctx context.Context, cli *wa.Client, d time.Duration) error {

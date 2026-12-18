@@ -84,7 +84,7 @@ flowchart LR
 4. **Text is rendered once, when the reminder is queued.** The stored text is exactly what is sent, which makes the outbox an audit log.
 5. **The sender decides what may be posted, and where.** `ANNOUNCE_JID` is a secret of the deployment repository, and the sender refuses any chat that is not a community announcements group in which it is admin. Every text must parse as a reminder in the agreed format ([reminder-format.md](reminder-format.md)), and at most 8 are posted in any 24 hours. A compromised Worker can therefore at most post contest reminders, with links only to contest pages of the four platforms, into Announcements.
 6. **Two independent guards against duplicates.** D1's primary key on the reminder key, and the sender's own `sent.json`, which covers a message that was sent but whose acknowledgement was lost.
-7. **The session lives on a single-commit branch.** Branch `state` of the deployment repository holds `session.db.age` and `sent.json`. Each run force-pushes one commit with a lease check, so the repository does not grow, and the workflow's concurrency group serialises the writes. The push happens in a separate job that takes only the two files from the sender's job, so the only token that writes to the repository never runs alongside the sender's code ([workflow.md](workflow.md#sendyml-drain-the-outbox)).
+7. **The session lives on a single-commit branch.** Branch `state` of the deployment repository holds `session.db.age`, `sent.json` and `state.json`. Each run force-pushes one commit with a lease check, so the repository does not grow, and the workflow's concurrency group serialises the writes. The push happens in a separate job that takes only the three files from the sender's job, so the only token that writes to the repository never runs alongside the sender's code ([workflow.md](workflow.md#sendyml-drain-the-outbox)).
 
 ## Data
 
@@ -167,6 +167,7 @@ A row holds the latest state, not a history of every transition: a reminder that
 |---|---|
 | `session.db.age` | The WhatsApp login: the whatsmeow SQLite store, encrypted with age to a post-quantum key (hybrid ML-KEM-768 and X25519). The decryption key is the post-quantum age identity in the secret `AGE_IDENTITY` (a classic X25519 identity is refused), and is never stored in a repository, so the file is unreadable without it. It also holds the sent messages, each for at least 7 days, which answer the retry receipts of group members' devices ([sender.md](sender.md#library-behaviour-the-code-depends-on)). Each run decrypts it, connects, and commits the re-encrypted file, because the keys inside change on every connection. |
 | `sent.json` | The last 500 reminders this sender delivered: `{key, sentAt, messageId}`. Not secret. The daily limit is counted from it. |
+| `state.json` | `{session, generation}`, plaintext: a random session id made by `wa pair`, and a generation that each run which opened the session raises by one. The sender sends it with every claim and acknowledgement, and the Worker refuses a claim whose generation is older than the one it holds for the same session ([sender.md](sender.md#drain)). Not secret. |
 
 ### Shared test data (`testdata/`)
 
@@ -284,9 +285,11 @@ sequenceDiagram
   participant W as Worker
   participant WA as WhatsApp
   GH->>S: start (concurrency group wa-session)
-  S->>W: POST /outbox/claim {claimId}
-  W-->>S: items (possibly none)
-  alt no items
+  S->>W: POST /outbox/claim {claimId, state}
+  W-->>S: items (possibly none), or 409 stale state
+  alt stale state
+    S-->>GH: fail before connecting, job summary explains
+  else no items
     S-->>GH: exit 0 without connecting to WhatsApp
   else items
     S->>S: refuse texts that are not reminders, apply the daily limit
@@ -301,7 +304,8 @@ sequenceDiagram
       S->>WA: announce unavailable, best effort
     end
     S->>S: disconnect, encrypt and save the session
-    S->>W: POST /outbox/ack {claimId, results}
+    S->>S: write state.json with generation + 1
+    S->>W: POST /outbox/ack {claimId, results, state}
   end
   GH->>GH: force-push branch state (also after a failure)
 ```
@@ -320,6 +324,7 @@ sequenceDiagram
 | Text refused by the sender | That reminder is not posted | The sender acknowledges it as `rejected` with the reason, and the run fails, so GitHub emails the owner. The Worker marks it `failed` at once, without another attempt, and the badge turns red. The job summary lists its key and reason but not its text, which must not be posted. The cause is a formatter change that breaks the contract, which the shared test data catches before release, or text that did not come from the formatter. |
 | Daily limit reached | Further reminders are held back | The held-back reminders are acknowledged as `failed` ("daily limit") and the run fails, so GitHub emails the owner with their texts. Each hold uses one of the 3 attempts: later runs send them while attempts remain and the deadline has not passed, otherwise they end `failed` or `expired` and are reported as misses. |
 | Deadline passes before the sender reaches a claimed reminder (a long jitter wait, a slow connection or slow earlier sends) | The reminder is not posted | The sender checks each item's deadline just before sending it. It acknowledges a late item as `failed` ("deadline passed"), sends the others and fails the run, so GitHub emails the owner with the text. The row ends `expired`, or `failed` after its last attempt; the Worker does not claim a row past its deadline again. |
+| A send run's state was not pushed to branch `state` (its Persist State job failed or did not run, or the run was cancelled before it) | The next run would start from older state: `sent.json` without the latest sends, an undercounted daily limit and a rolled-back WhatsApp session | The Worker holds the newest `{session, generation}` an acknowledgement carried and refuses the next claim with `409`. The sender fails before connecting, claims nothing and writes a job summary with both generations, so GitHub emails the owner. The queue is untouched. Recover as in [sender.md](sender.md#recovering-from-a-stale-state): re-run the failed Persist State job within the artifact's day, otherwise pair again. |
 | WhatsApp session logged out or removed | Nothing can be sent | The run fails, GitHub emails the owner, and the job summary lists the texts. Rows return to `queued` while attempts remain, and end `failed` after the third or `expired` at their deadline, whichever comes first. Re-pair with `wa pair`. |
 | Contest rescheduled | Start time changes | Before its reminder is queued: the reminder follows the new start. After: the key already exists, so nothing more is sent and the posted time stands. |
 | Placeholder contest name | Generic name posted | The snapshot refreshes hourly, so names are usually final by the time a reminder is due. |

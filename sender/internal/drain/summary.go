@@ -27,10 +27,16 @@ type summary struct {
 	Invalid     []error
 	AckErr      error
 	Unconfirmed []bool
+	Stale       *outbox.StaleStateError
+	Generation  int64
 }
 
 func writeSummary(w io.Writer, s summary) error {
 	bw := bufio.NewWriter(w)
+	if s.Stale != nil {
+		writeStale(bw, s)
+		return bw.Flush()
+	}
 	var manual, unconfirmed, refused, unacked []int
 	for i, r := range s.Results {
 		switch {
@@ -92,6 +98,16 @@ func writeSummary(w io.Writer, s summary) error {
 		writeNotListed(bw, len(unacked))
 	}
 	return bw.Flush()
+}
+
+func writeStale(w io.Writer, s summary) {
+	reported := "a newer generation"
+	if s.Stale.Generation != outbox.UnknownGeneration {
+		reported = fmt.Sprintf("generation %d", s.Stale.Generation)
+	}
+	fmt.Fprint(w, "## WhatsApp sender stopped: branch `state` is older than the state the last run reported\n\n")
+	fmt.Fprintf(w, "The Worker reports %s; branch `state` holds generation %d. No reminders were claimed in this run.\n\n", reported, s.Generation)
+	fmt.Fprint(w, "A run's state did not reach branch `state`, usually because its Persist State job failed or did not run. Recover as described under `stale state` in the troubleshooting table of docs/sender.md.\n\n")
 }
 
 func writeManual(w io.Writer, it outbox.Item, r outbox.Result) {
