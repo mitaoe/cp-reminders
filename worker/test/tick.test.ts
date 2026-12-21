@@ -388,6 +388,85 @@ describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
     expect(await keys()).toEqual([mergedKey]);
   });
 
+  it("stores the Div. 1 key on the merged reminder and none on a reminder that is not merged", async () => {
+    await runTick(env, opensMs, onlyContests(div1, div2).fetcher);
+    expect(await getReminder(mergedKey)).toMatchObject({ twin_key: reminderKey(div1) });
+
+    await resetDb();
+    await runTick(env, opensMs, onlyContests(div1).fetcher);
+    expect(await getReminder(reminderKey(div1))).toMatchObject({ twin_key: null });
+  });
+
+  it.each(["queued", "claimed", "sent", "failed", "expired"])(
+    "queues no reminder for the Div. 1 round when a refresh inside the window drops the Div. 2 round of a merged reminder that is %s",
+    async (status) => {
+      let listed = [div1, div2];
+      const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
+      await runTick(env, fetchedAt, fetcher);
+      expect((await runTick(env, opensMs, fetcher)).queued).toBe(1);
+      await env.DB.prepare("UPDATE reminders SET status = ?1 WHERE key = ?2").bind(status, mergedKey).run();
+
+      listed = [div1];
+      const refresh = await runTick(env, fetchedAt + SNAPSHOT_TTL_MS, fetcher);
+
+      expect(refresh).toMatchObject({ fetched: true, queued: 0 });
+      expect(await keys()).toEqual([mergedKey]);
+    },
+  );
+
+  it("records no missed window for the Div. 1 round when a merged reminder covers it", async () => {
+    const { fetcher } = onlyContests(div1);
+    await runTick(env, opensMs - 2 * SNAPSHOT_TTL_MS, fetcher);
+    await seedReminder({ key: mergedKey, status: "sent", attempts: 1, twin_key: reminderKey(div1) });
+    const result = await runTick(env, utcMs(div1.start), fetcher);
+
+    expect(result.errors).not.toContain(`missed reminder window: ${reminderKey(div1)}`);
+    expect(await keys()).toEqual([mergedKey]);
+  });
+
+  const unlink = (c: Contest): Contest => ({ ...c, href: `${c.href.replace(/\/$/, "")}/ranking/page` });
+
+  it("stores the Div. 1 key on a merged reminder created expired, and queues no reminder for the Div. 1 round afterwards", async () => {
+    let listed = [div1, div2];
+    const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
+    const firstMs = opensMs - 2 * SNAPSHOT_TTL_MS;
+    await runTick(env, firstMs, fetcher);
+    await runTick(env, utcMs(div1.start), fetcher);
+    expect(await getReminder(mergedKey)).toMatchObject({ status: "expired", twin_key: reminderKey(div1) });
+
+    await env.DB.prepare("UPDATE meta SET v = ?1 WHERE k = 'last_tick_at'").bind(isoUtc(firstMs)).run();
+    listed = [div1];
+    const result = await runTick(env, utcMs(div1.start) + SNAPSHOT_TTL_MS, fetcher);
+
+    expect(result.errors).not.toContain(`missed reminder window: ${reminderKey(div1)}`);
+    expect(await keys()).toEqual([mergedKey]);
+  });
+
+  it("stores the Div. 1 key on a merged reminder created failed, and queues no reminder for the Div. 1 round afterwards", async () => {
+    const unlinked = unlink(div2);
+    const unlinkedKey = reminderKey(selectContests([div1, unlinked], rules)[0]!);
+    let listed = [div1, unlinked];
+    const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
+    await runTick(env, fetchedAt, fetcher);
+    await runTick(env, opensMs, fetcher);
+    expect(await getReminder(unlinkedKey)).toMatchObject({ status: "failed", twin_key: reminderKey(div1) });
+
+    listed = [div1];
+    const refresh = await runTick(env, fetchedAt + SNAPSHOT_TTL_MS, fetcher);
+
+    expect(refresh.queued).toBe(0);
+    expect(await keys()).toEqual([unlinkedKey]);
+  });
+
+  it("records no failed reminder for a Div. 1 round without a contest link that a merged reminder covers", async () => {
+    const unlinked = unlink(div1);
+    await seedReminder({ key: mergedKey, status: "sent", attempts: 1, twin_key: reminderKey(unlinked) });
+    const result = await runTick(env, opensMs, onlyContests(unlinked).fetcher);
+
+    expect(result.errors).not.toContain(`no contest link: ${reminderKey(unlinked)}`);
+    expect(await keys()).toEqual([mergedKey]);
+  });
+
   const div1Row = {
     key: reminderKey(div1),
     start_utc: isoUtc(utcMs(div1.start)),

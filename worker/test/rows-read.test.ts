@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { baseOverrides, rules, tipRules } from "../src/config.ts";
 import { isoUtc } from "../src/core/format.ts";
-import { selectContests } from "../src/core/select.ts";
+import { reminderKey, selectContests } from "../src/core/select.ts";
 import { COUNTS_KEY, readHealth, storeCountsStatement } from "../src/health.ts";
 import { allMetaStatement } from "../src/meta.ts";
 import {
@@ -19,6 +19,15 @@ import { MIN, NOW, TARGET, fixtureContests, resetDb, seedReminder } from "./help
 
 const MISSED = selectContests(fixtureContests, rules).find((c) => c.href !== TARGET.href)!;
 const MERGED = selectContests(fixtureContests, rules).find((c) => c.div1Key !== undefined)!;
+
+const COVERED_DIV1 = selectContests(
+  fixtureContests.filter((c) => reminderKey(c) === MERGED.div1Key),
+  rules,
+)[0]!;
+const PURE_DIV1 = selectContests(
+  fixtureContests.filter((c) => c.resource_id === 1 && /\(Div\. 1\)/.test(c.event) && reminderKey(c) !== MERGED.div1Key),
+  rules,
+)[0]!;
 
 const HISTORY = 300;
 const SMALL = 20;
@@ -49,6 +58,7 @@ async function seedLiveRows() {
   await seedReminder({ key: "held", status: "claimed", attempts: 1, claim_id: CLAIM_ID, claimed_at: isoUtc(NOW) });
   await seedReminder({ key: "failed-recent", status: "failed", updated_at: isoUtc(NOW - 60 * MIN) });
   await seedReminder({ key: "expired-recent", status: "expired", updated_at: isoUtc(NOW - 60 * MIN) });
+  await seedReminder({ key: "merged", status: "sent", twin_key: MERGED.div1Key! });
 }
 
 const hotStatements: [string, () => D1PreparedStatement][] = [
@@ -65,6 +75,11 @@ const hotStatements: [string, () => D1PreparedStatement][] = [
   ["storing the session of the state", () => storeStateStatements(env.DB, STATE)[1]!],
   ["queueing a due reminder", () => insertStatement(env.DB, TARGET, dueRow(TARGET, tipRules, baseOverrides), NOW)],
   ["queueing a merged Div. 1 + Div. 2 reminder", () => insertStatement(env.DB, MERGED, dueRow(MERGED, tipRules, baseOverrides), NOW)],
+  ["queueing a pure Div. 1 reminder", () => insertStatement(env.DB, PURE_DIV1, dueRow(PURE_DIV1, tipRules, baseOverrides), NOW)],
+  [
+    "queueing a Div. 1 reminder that a merged reminder covers",
+    () => insertStatement(env.DB, COVERED_DIV1, dueRow(COVERED_DIV1, tipRules, baseOverrides), NOW),
+  ],
   ["recording a missed window", () => insertStatement(env.DB, MISSED, missedRow(MISSED), NOW)],
   ["recording a missed window again", () => insertStatement(env.DB, MISSED, missedRow(MISSED), NOW)],
 ];
@@ -141,6 +156,20 @@ describe("statements that run on every tick, send run or public request read a b
       expect((await run(generation!)).changes).toBe(1);
       expect((await run(session!)).changes).toBe(1);
     });
+
+    it("queueing a Div. 1 reminder inserts nothing when a merged reminder covers it", async () => {
+      expect((await run(insertStatement(env.DB, COVERED_DIV1, dueRow(COVERED_DIV1, tipRules, baseOverrides), NOW))).changes).toBe(0);
+      expect((await run(insertStatement(env.DB, PURE_DIV1, dueRow(PURE_DIV1, tipRules, baseOverrides), NOW))).changes).toBe(1);
+    });
+  });
+});
+
+describe("migration 0003", () => {
+  it("indexes twin_key only where it is set", async () => {
+    const index = await env.DB.prepare("SELECT sql FROM sqlite_schema WHERE name = 'reminders_by_twin_key'").first<{
+      sql: string;
+    }>();
+    expect(index?.sql).toContain("WHERE twin_key IS NOT NULL");
   });
 });
 

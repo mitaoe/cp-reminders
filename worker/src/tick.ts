@@ -35,8 +35,9 @@ export function missedRow(c: Contest): Row {
 export function insertStatement(db: D1Database, c: SelectedContest, row: Row, nowMs: number): D1PreparedStatement {
   return db
     .prepare(
-      "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, last_error, created_at, updated_at) " +
-        "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9 WHERE NOT EXISTS (SELECT 1 FROM reminders WHERE key = ?10) " +
+      "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, last_error, created_at, updated_at, twin_key) " +
+        "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10 WHERE NOT EXISTS (SELECT 1 FROM reminders WHERE key = ?10) " +
+        "AND NOT EXISTS (SELECT 1 FROM reminders WHERE twin_key = ?1) " +
         "ON CONFLICT(key) DO NOTHING",
     )
     .bind(
