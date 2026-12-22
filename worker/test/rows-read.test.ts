@@ -14,18 +14,20 @@ import {
   sweepStatements,
 } from "../src/reminders.ts";
 import { storeStateStatements, storedStateStatement } from "../src/state-fence.ts";
-import { dueRow, insertStatement, missedRow } from "../src/tick.ts";
-import { MIN, NOW, TARGET, fixtureContests, resetDb, seedReminder } from "./helpers.ts";
+import { dueRow, insertStatement, missedRow, twinsStatement } from "../src/tick.ts";
+import { MIN, NOW, TARGET, fixtureContests, resetDb, seedReminder, seedTwin } from "./helpers.ts";
 
-const MISSED = selectContests(fixtureContests, rules).find((c) => c.href !== TARGET.href)!;
-const MERGED = selectContests(fixtureContests, rules).find((c) => c.div1Key !== undefined)!;
+const MISSED = selectContests(fixtureContests, rules).find((c) => c.href !== TARGET.href && c.twinKeys === undefined)!;
+const MERGED = selectContests(fixtureContests, rules).find((c) => c.twinKeys !== undefined)!;
 
 const COVERED_DIV1 = selectContests(
-  fixtureContests.filter((c) => reminderKey(c) === MERGED.div1Key),
+  fixtureContests.filter((c) => reminderKey(c) === MERGED.twinKeys![0]),
   rules,
 )[0]!;
 const PURE_DIV1 = selectContests(
-  fixtureContests.filter((c) => c.resource_id === 1 && /\(Div\. 1\)/.test(c.event) && reminderKey(c) !== MERGED.div1Key),
+  fixtureContests.filter(
+    (c) => c.resource_id === 1 && /\(Div\. 1\)/.test(c.event) && !MERGED.twinKeys!.includes(reminderKey(c)),
+  ),
   rules,
 )[0]!;
 
@@ -58,7 +60,8 @@ async function seedLiveRows() {
   await seedReminder({ key: "held", status: "claimed", attempts: 1, claim_id: CLAIM_ID, claimed_at: isoUtc(NOW) });
   await seedReminder({ key: "failed-recent", status: "failed", updated_at: isoUtc(NOW - 60 * MIN) });
   await seedReminder({ key: "expired-recent", status: "expired", updated_at: isoUtc(NOW - 60 * MIN) });
-  await seedReminder({ key: "merged", status: "sent", twin_key: MERGED.div1Key! });
+  await seedReminder({ key: "merged", status: "sent" });
+  await seedTwin(MERGED.twinKeys![0]!, "merged");
 }
 
 const hotStatements: [string, () => D1PreparedStatement][] = [
@@ -80,6 +83,7 @@ const hotStatements: [string, () => D1PreparedStatement][] = [
     "queueing a Div. 1 reminder that a merged reminder covers",
     () => insertStatement(env.DB, COVERED_DIV1, dueRow(COVERED_DIV1, tipRules, baseOverrides), NOW),
   ],
+  ["recording the twins of a merged reminder", () => twinsStatement(env.DB, MERGED, NOW)],
   ["recording a missed window", () => insertStatement(env.DB, MISSED, missedRow(MISSED), NOW)],
   ["recording a missed window again", () => insertStatement(env.DB, MISSED, missedRow(MISSED), NOW)],
 ];
@@ -161,15 +165,40 @@ describe("statements that run on every tick, send run or public request read a b
       expect((await run(insertStatement(env.DB, COVERED_DIV1, dueRow(COVERED_DIV1, tipRules, baseOverrides), NOW))).changes).toBe(0);
       expect((await run(insertStatement(env.DB, PURE_DIV1, dueRow(PURE_DIV1, tipRules, baseOverrides), NOW))).changes).toBe(1);
     });
+
+    it("queueing a merged reminder inserts it and records its twins once", async () => {
+      await env.DB.prepare("DELETE FROM reminder_twins").run();
+      const insert = () => insertStatement(env.DB, MERGED, dueRow(MERGED, tipRules, baseOverrides), NOW);
+      expect((await run(insert())).changes).toBe(1);
+      expect((await run(twinsStatement(env.DB, MERGED, NOW))).changes).toBe(MERGED.twinKeys!.length);
+      expect((await run(insert())).changes).toBe(0);
+      expect((await run(twinsStatement(env.DB, MERGED, NOW))).changes).toBe(0);
+    });
   });
 });
 
-describe("migration 0003", () => {
-  it("indexes twin_key only where it is set", async () => {
-    const index = await env.DB.prepare("SELECT sql FROM sqlite_schema WHERE name = 'reminders_by_twin_key'").first<{
-      sql: string;
-    }>();
-    expect(index?.sql).toContain("WHERE twin_key IS NOT NULL");
+describe("migration 0004", () => {
+  const queries = (prefix: string) => env.TEST_MIGRATIONS.find((m) => m.name.startsWith(prefix))!.queries;
+  const names = async (sql: string) => (await env.DB.prepare(sql).all<{ name: string }>()).results.map((r) => r.name);
+
+  it("moves each twin_key into reminder_twins and drops the column and its index", async () => {
+    await resetDb();
+    await env.DB.batch(["DROP TABLE reminder_twins", ...queries("0003")].map((q) => env.DB.prepare(q)));
+    const insert = (key: string, twinKey: string | null) =>
+      env.DB.prepare(
+        "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, created_at, updated_at, twin_key) " +
+          "VALUES (?1, 1, 'h', 's', 'd', 't', 'sent', 'c', 'u', ?2)",
+      ).bind(key, twinKey);
+    await env.DB.batch([insert("merged", "twin"), insert("rival", "twin"), insert("plain", null), insert("other", "another")]);
+
+    await env.DB.batch(queries("0004").map((q) => env.DB.prepare(q)));
+
+    const twins = (await env.DB.prepare("SELECT twin_key, reminder_key FROM reminder_twins").all()).results;
+    expect(twins).toHaveLength(2);
+    expect(twins).toContainEqual({ twin_key: "another", reminder_key: "other" });
+    expect(twins.filter((t) => t.twin_key === "twin")).toHaveLength(1);
+    expect(await names("SELECT name FROM pragma_table_info('reminders')")).not.toContain("twin_key");
+    expect(await names("SELECT name FROM sqlite_schema WHERE name = 'reminders_by_twin_key'")).toEqual([]);
   });
 });
 

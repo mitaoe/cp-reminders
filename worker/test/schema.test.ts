@@ -2,11 +2,11 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 describe("D1 schema", () => {
-  it("creates the four tables from the migration", async () => {
+  it("creates the five tables from the migrations", async () => {
     const { results } = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY name",
     ).all<{ name: string }>();
-    expect(results.map((r) => r.name)).toEqual(["contest_snapshot", "meta", "reminders", "tip_overrides"]);
+    expect(results.map((r) => r.name)).toEqual(["contest_snapshot", "meta", "reminder_twins", "reminders", "tip_overrides"]);
   });
 
   it("restricts reminder status to the lifecycle states", async () => {

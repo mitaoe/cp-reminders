@@ -26,7 +26,7 @@ The text follows the community's own reminder posts. The formatter fills each fi
 
 | Platform | Display name |
 |---|---|
-| Codeforces | Sponsored names become the round name: `WorldQuant Round 1 (Codeforces Round 1128, Div. 1 + Div. 2)` → `Codeforces Round 1128 (Div. 1 + Div. 2)`. |
+| Codeforces | Sponsored names become the round name: `WorldQuant Round 1 (Codeforces Round 1128, Div. 1 + Div. 2)` → `Codeforces Round 1128 (Div. 1 + Div. 2)`. A sponsored Div. 3 round merged with its Div. 1 and Div. 2 rounds is named `Codeforces Round 1128 (Div. 1 + Div. 2 + Div. 3)`. |
 | CodeChef | A trailing parenthesis, such as the rating note, is dropped: `Starters 254 (Rated till 6 star)` → `Starters 254`. |
 | AtCoder | Sponsored names become the contest name, with ASCII or full-width parentheses: `JIJ Programming Contest 2026（AtCoder Beginner Contest 476）` → `AtCoder Beginner Contest 476`. |
 | LeetCode | The name as given. |
@@ -63,7 +63,7 @@ Any other link, such as a Codeforces blog entry announcing a round, a ranking or
 | `include` | Per platform, regular expressions matched case-insensitively against the contest name | A contest is selected only if its name matches one of its platform's patterns: every Codeforces contest, CodeChef Starters, LeetCode Weekly and Biweekly contests, AtCoder Beginner Contests (including sponsored ones, whose names contain "AtCoder Beginner Contest"). |
 | `exclude` | Per platform, regular expressions matched the same way | A contest whose name matches one of its platform's patterns is skipped even when included: on Codeforces, Kotlin Heroes, unrated rounds (`Unrated` in the name, which also covers ICPC mirrors and testing rounds) and the April Fools contest. Codeforces names its rated rounds in many ways (Hello 2026, Good Bye 2025, Pinely Round 5, sponsored rounds), so it is selected by exclusion. |
 | `maxDurationHours` | `5` | Longer events are skipped, such as Kotlin Heroes practice rounds, heuristic contests and Placement Prep weekends. |
-| `mergeCodeforcesDivs` | `true` | A Codeforces Div. 1 and Div. 2 round starting at the same time get one reminder: the Div. 2 round, under its own key and link, with `Div. 2` in its name changed to `Div. 1 + Div. 2`. When it is not queued is in [architecture.md](architecture.md#reminder-lifecycle). |
+| `mergeCodeforcesDivs` | `true` | Codeforces rounds of pure divisions (`Div. 1` to `Div. 4`) starting at the same time get one reminder: the round of the highest-numbered division, under its own key and link, with its `Div. N` changed to every division present joined by ` + `, such as `Div. 1 + Div. 2 + Div. 3`. A round that Codeforces named as combined, such as `(Div. 1 + Div. 2)`, is never merged, and neither are two rounds of the same division. When it is not queued is in [architecture.md](architecture.md#reminder-lifecycle). |
 | `leadMinutes` | `45` | A reminder becomes due 45 minutes before the start. |
 | `minLeadMinutes` | `10` | A reminder is not sent once the start is less than 10 minutes away. |
 

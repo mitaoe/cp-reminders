@@ -51,7 +51,7 @@ export function mockFetch(options: MockOptions = {}) {
 
 export async function resetDb(): Promise<void> {
   await env.DB.batch(
-    ["contest_snapshot", "reminders", "tip_overrides", "meta"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
+    ["contest_snapshot", "reminders", "reminder_twins", "tip_overrides", "meta"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
 }
 
@@ -71,7 +71,6 @@ interface ReminderRow {
   created_at: string;
   updated_at: string;
   sent_at: string | null;
-  twin_key: string | null;
 }
 
 export async function seedReminder(overrides: Partial<ReminderRow> & { key: string }): Promise<void> {
@@ -90,19 +89,21 @@ export async function seedReminder(overrides: Partial<ReminderRow> & { key: stri
     created_at: isoUtc(NOW),
     updated_at: isoUtc(NOW),
     sent_at: null,
-    twin_key: null,
     ...overrides,
   };
   await env.DB.prepare(
-    "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, attempts, claim_id, claimed_at, message_id, last_error, created_at, updated_at, sent_at, twin_key) " +
-      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+    "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, attempts, claim_id, claimed_at, message_id, last_error, created_at, updated_at, sent_at) " +
+      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
   )
     .bind(
       row.key, row.resource_id, row.href, row.start_utc, row.deadline_utc, row.text, row.status, row.attempts,
       row.claim_id, row.claimed_at, row.message_id, row.last_error, row.created_at, row.updated_at, row.sent_at,
-      row.twin_key,
     )
     .run();
+}
+
+export async function seedTwin(twinKey: string, reminderKey: string): Promise<void> {
+  await env.DB.prepare("INSERT INTO reminder_twins (twin_key, reminder_key) VALUES (?1, ?2)").bind(twinKey, reminderKey).run();
 }
 
 export async function getReminder(key: string): Promise<ReminderRow | null> {

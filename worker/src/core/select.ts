@@ -15,15 +15,17 @@ export interface ReminderWindow {
 }
 
 export interface SelectedContest extends Contest {
-  div1Key?: string;
+  twinKeys?: string[];
 }
 
 const MIN_MS = 60_000;
-const PURE_DIV = { 1: /Div\.\s*1(?!\s*\+)\b/, 2: /Div\.\s*2\b/ } as const;
-const COMBINED_DIV = /Div\.\s*1\s*\+/;
+const DIV = /Div\.\s*([1-4])\b/;
+const COMBINED_DIV = /Div\.\s*\d\s*\+|\+\s*Div\./;
 
-function isPureDiv(c: Contest, div: 1 | 2): boolean {
-  return c.resource_id === 1 && PURE_DIV[div].test(c.event) && !COMBINED_DIV.test(c.event);
+function divOf(c: Contest): number | undefined {
+  if (c.resource_id !== 1 || COMBINED_DIV.test(c.event)) return undefined;
+  const div = c.event.match(DIV)?.[1];
+  return div === undefined ? undefined : Number(div);
 }
 
 function matchesRules(c: Contest, rules: Rules): boolean {
@@ -34,12 +36,15 @@ function matchesRules(c: Contest, rules: Rules): boolean {
 }
 
 function mergeCodeforcesDivs(contests: Contest[]): SelectedContest[] {
-  const twin = (c: Contest, div: 1 | 2) => contests.find((o) => o !== c && o.start === c.start && isPureDiv(o, div));
   return contests.flatMap((c) => {
-    if (isPureDiv(c, 1) && twin(c, 2)) return [];
-    const div1 = isPureDiv(c, 2) ? twin(c, 1) : undefined;
-    if (div1) return [{ ...c, event: c.event.replace(PURE_DIV[2], "Div. 1 + Div. 2"), div1Key: reminderKey(div1) }];
-    return [c];
+    if (divOf(c) === undefined) return [c];
+    const group = contests.filter((o) => o.start === c.start && divOf(o) !== undefined);
+    const divs = [...new Set(group.map(divOf))].sort();
+    if (divs.length < 2) return [c];
+    const top = group.find((o) => divOf(o) === divs.at(-1));
+    if (c !== top) return [];
+    const name = divs.map((div) => `Div. ${div}`).join(" + ");
+    return [{ ...c, event: c.event.replace(DIV, name), twinKeys: group.filter((o) => o !== c).map(reminderKey) }];
   });
 }
 

@@ -21,7 +21,7 @@ The Worker in `worker/` fetches contests, queues reminders in D1, wakes the send
 | `src/config.ts` | `config/rules.json` and `config/tips.json`, bundled at deploy ([formatter.md](formatter.md#selection)). |
 | `src/meta.ts`, `src/errors.ts`, `src/http.ts` | `meta` reads and writes, the [error codes](#error-codes), and JSON and text responses. |
 | `scripts/render-contract.ts` | Writes `testdata/reminders.json` ([reminder-format.md](reminder-format.md#shared-test-data)). |
-| `migrations/` | D1 schema and indexes, applied in order: `0001_init.sql`, `0002_reminders_by_status_updated.sql`, `0003_reminders_twin_key.sql`. |
+| `migrations/` | D1 schema and indexes, applied in order: `0001_init.sql`, `0002_reminders_by_status_updated.sql`, `0003_reminders_twin_key.sql`, `0004_reminder_twins.sql`. |
 
 ## Tick
 

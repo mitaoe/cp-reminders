@@ -35,9 +35,10 @@ export function missedRow(c: Contest): Row {
 export function insertStatement(db: D1Database, c: SelectedContest, row: Row, nowMs: number): D1PreparedStatement {
   return db
     .prepare(
-      "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, last_error, created_at, updated_at, twin_key) " +
-        "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10 WHERE NOT EXISTS (SELECT 1 FROM reminders WHERE key = ?10) " +
-        "AND NOT EXISTS (SELECT 1 FROM reminders WHERE twin_key = ?1) " +
+      "INSERT INTO reminders (key, resource_id, href, start_utc, deadline_utc, text, status, last_error, created_at, updated_at) " +
+        "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9 " +
+        "WHERE NOT EXISTS (SELECT 1 FROM reminders WHERE key IN (SELECT value FROM json_each(?10))) " +
+        "AND NOT EXISTS (SELECT 1 FROM reminder_twins WHERE twin_key IN (SELECT ?1 UNION ALL SELECT value FROM json_each(?10))) " +
         "ON CONFLICT(key) DO NOTHING",
     )
     .bind(
@@ -50,8 +51,18 @@ export function insertStatement(db: D1Database, c: SelectedContest, row: Row, no
       row.status,
       row.status === "queued" ? null : row.lastError,
       isoUtc(nowMs),
-      c.div1Key ?? null,
+      JSON.stringify(c.twinKeys ?? []),
     );
+}
+
+export function twinsStatement(db: D1Database, c: SelectedContest, nowMs: number): D1PreparedStatement {
+  return db
+    .prepare(
+      "INSERT INTO reminder_twins (twin_key, reminder_key) SELECT value, ?1 FROM json_each(?2) " +
+        "WHERE EXISTS (SELECT 1 FROM reminders WHERE key = ?1 AND created_at = ?3) " +
+        "ON CONFLICT(twin_key) DO NOTHING",
+    )
+    .bind(reminderKey(c), JSON.stringify(c.twinKeys ?? []), isoUtc(nowMs));
 }
 
 function reportInserted(row: Row, errors: string[]): void {
@@ -80,9 +91,11 @@ export async function runTick(env: Env, nowMs: number, fetcher: Fetcher): Promis
 
   const sweeps = sweepStatements(env.DB, nowMs);
   const inserts = entries.map(({ c, row }) => insertStatement(env.DB, c, row, nowMs));
+  const twins = entries.filter(({ c }) => c.twinKeys).map(({ c }) => twinsStatement(env.DB, c, nowMs));
   const outcomes = await env.DB.batch([
     ...sweeps,
     ...inserts,
+    ...twins,
     storeCountsStatement(env.DB, nowMs),
     setMeta(env.DB, "last_tick_at", isoUtc(nowMs)),
   ]);

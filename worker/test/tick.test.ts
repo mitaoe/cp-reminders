@@ -23,6 +23,7 @@ import {
   mockFetch,
   resetDb,
   seedReminder,
+  seedTwin,
 } from "./helpers.ts";
 
 const TICK_MS = 5 * MIN;
@@ -42,6 +43,14 @@ afterEach(() => {
 
 const count = async (where = "1 = 1") =>
   (await env.DB.prepare(`SELECT COUNT(*) AS n FROM reminders WHERE ${where}`).first<{ n: number }>())!.n;
+
+const twins = async () =>
+  (
+    await env.DB.prepare("SELECT twin_key, reminder_key FROM reminder_twins ORDER BY twin_key").all<{
+      twin_key: string;
+      reminder_key: string;
+    }>()
+  ).results;
 
 const targetInFixtures = fixtureContests.find((c) => c.href === TARGET.href)!;
 const onlyContests = (...contests: typeof fixtureContests) => mockFetch({ clist: () => jsonResponse({ objects: contests }) });
@@ -388,13 +397,13 @@ describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
     expect(await keys()).toEqual([mergedKey]);
   });
 
-  it("stores the Div. 1 key on the merged reminder and none on a reminder that is not merged", async () => {
+  it("records the Div. 1 key as a twin of the merged reminder and no twin for a reminder that is not merged", async () => {
     await runTick(env, opensMs, onlyContests(div1, div2).fetcher);
-    expect(await getReminder(mergedKey)).toMatchObject({ twin_key: reminderKey(div1) });
+    expect(await twins()).toEqual([{ twin_key: reminderKey(div1), reminder_key: mergedKey }]);
 
     await resetDb();
     await runTick(env, opensMs, onlyContests(div1).fetcher);
-    expect(await getReminder(reminderKey(div1))).toMatchObject({ twin_key: null });
+    expect(await twins()).toEqual([]);
   });
 
   it.each(["queued", "claimed", "sent", "failed", "expired"])(
@@ -417,7 +426,8 @@ describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
   it("records no missed window for the Div. 1 round when a merged reminder covers it", async () => {
     const { fetcher } = onlyContests(div1);
     await runTick(env, opensMs - 2 * SNAPSHOT_TTL_MS, fetcher);
-    await seedReminder({ key: mergedKey, status: "sent", attempts: 1, twin_key: reminderKey(div1) });
+    await seedReminder({ key: mergedKey, status: "sent", attempts: 1 });
+    await seedTwin(reminderKey(div1), mergedKey);
     const result = await runTick(env, utcMs(div1.start), fetcher);
 
     expect(result.errors).not.toContain(`missed reminder window: ${reminderKey(div1)}`);
@@ -426,13 +436,14 @@ describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
 
   const unlink = (c: Contest): Contest => ({ ...c, href: `${c.href.replace(/\/$/, "")}/ranking/page` });
 
-  it("stores the Div. 1 key on a merged reminder created expired, and queues no reminder for the Div. 1 round afterwards", async () => {
+  it("records the Div. 1 key as a twin of a merged reminder created expired, and queues no reminder for the Div. 1 round afterwards", async () => {
     let listed = [div1, div2];
     const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
     const firstMs = opensMs - 2 * SNAPSHOT_TTL_MS;
     await runTick(env, firstMs, fetcher);
     await runTick(env, utcMs(div1.start), fetcher);
-    expect(await getReminder(mergedKey)).toMatchObject({ status: "expired", twin_key: reminderKey(div1) });
+    expect(await getReminder(mergedKey)).toMatchObject({ status: "expired" });
+    expect(await twins()).toEqual([{ twin_key: reminderKey(div1), reminder_key: mergedKey }]);
 
     await env.DB.prepare("UPDATE meta SET v = ?1 WHERE k = 'last_tick_at'").bind(isoUtc(firstMs)).run();
     listed = [div1];
@@ -442,14 +453,15 @@ describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
     expect(await keys()).toEqual([mergedKey]);
   });
 
-  it("stores the Div. 1 key on a merged reminder created failed, and queues no reminder for the Div. 1 round afterwards", async () => {
+  it("records the Div. 1 key as a twin of a merged reminder created failed, and queues no reminder for the Div. 1 round afterwards", async () => {
     const unlinked = unlink(div2);
     const unlinkedKey = reminderKey(selectContests([div1, unlinked], rules)[0]!);
     let listed = [div1, unlinked];
     const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
     await runTick(env, fetchedAt, fetcher);
     await runTick(env, opensMs, fetcher);
-    expect(await getReminder(unlinkedKey)).toMatchObject({ status: "failed", twin_key: reminderKey(div1) });
+    expect(await getReminder(unlinkedKey)).toMatchObject({ status: "failed" });
+    expect(await twins()).toEqual([{ twin_key: reminderKey(div1), reminder_key: unlinkedKey }]);
 
     listed = [div1];
     const refresh = await runTick(env, fetchedAt + SNAPSHOT_TTL_MS, fetcher);
@@ -460,7 +472,8 @@ describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
 
   it("records no failed reminder for a Div. 1 round without a contest link that a merged reminder covers", async () => {
     const unlinked = unlink(div1);
-    await seedReminder({ key: mergedKey, status: "sent", attempts: 1, twin_key: reminderKey(unlinked) });
+    await seedReminder({ key: mergedKey, status: "sent", attempts: 1 });
+    await seedTwin(reminderKey(unlinked), mergedKey);
     const result = await runTick(env, opensMs, onlyContests(unlinked).fetcher);
 
     expect(result.errors).not.toContain(`no contest link: ${reminderKey(unlinked)}`);
@@ -496,6 +509,107 @@ describe("runTick: a Div. 1 round and its Div. 2 twin", () => {
 
     expect(result.queued).toBe(0);
     expect(await keys()).toEqual([reminderKey(div1)]);
+  });
+});
+
+describe("runTick: rounds of three divisions that start together", () => {
+  const round = (div: number): Contest => ({
+    resource_id: 1,
+    event: `Codeforces Round 1142 (Div. ${div})`,
+    start: TARGET.start,
+    duration: 7200,
+    href: `https://codeforces.com/contests/${2300 + div}`,
+  });
+  const [div1, div2, div3] = [round(1), round(2), round(3)] as [Contest, Contest, Contest];
+  const mergedKey = reminderKey(div3);
+  const fetchedAt = NOW - 30 * MIN;
+  const refreshAt = fetchedAt + SNAPSHOT_TTL_MS;
+  const keys = async () =>
+    (await env.DB.prepare("SELECT key FROM reminders ORDER BY key").all<{ key: string }>()).results.map((r) => r.key);
+
+  it("queues one reminder under the Div. 3 key and link, named with every division, and records the other two as twins", async () => {
+    const result = await runTick(env, NOW, onlyContests(div1, div2, div3).fetcher);
+
+    expect(result.queued).toBe(1);
+    expect(await keys()).toEqual([mergedKey]);
+    const text = (await getReminder(mergedKey))!.text;
+    expect(text).toContain("Codeforces Round 1142 (Div. 1 + Div. 2 + Div. 3)");
+    expect(text).toContain("https://codeforces.com/contests/2303");
+    expect(await twins()).toEqual([
+      { twin_key: reminderKey(div1), reminder_key: mergedKey },
+      { twin_key: reminderKey(div2), reminder_key: mergedKey },
+    ]);
+  });
+
+  const listings: [string, Contest[]][] = [
+    ["Div. 1", [div1]],
+    ["Div. 2", [div2]],
+    ["Div. 3", [div3]],
+    ["Div. 1 and Div. 2", [div1, div2]],
+    ["Div. 1 and Div. 3", [div1, div3]],
+    ["Div. 2 and Div. 3", [div2, div3]],
+  ];
+
+  describe.each(["queued", "claimed", "sent", "failed", "expired"])("when the reminder of all three is %s", (status) => {
+    it.each(listings)("queues nothing when a refresh inside the window lists only %s", async (_name, listed) => {
+      let current = [div1, div2, div3];
+      const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: current }) });
+      await runTick(env, fetchedAt, fetcher);
+      expect((await runTick(env, NOW, fetcher)).queued).toBe(1);
+      await env.DB.prepare("UPDATE reminders SET status = ?1 WHERE key = ?2").bind(status, mergedKey).run();
+
+      current = listed;
+      const refresh = await runTick(env, refreshAt, fetcher);
+
+      expect(refresh).toMatchObject({ fetched: true, queued: 0 });
+      expect(await keys()).toEqual([mergedKey]);
+    });
+  });
+
+  const grows: [string, Contest[], Contest[], Contest[]][] = [
+    ["a Div. 3 round joins a Div. 1 + Div. 2 reminder", [div1, div2], [div1, div2, div3], [div2]],
+    ["a Div. 2 and a Div. 3 round join a Div. 1 reminder", [div1], [div1, div2, div3], [div1]],
+    ["a Div. 3 round replaces the Div. 2 round of a Div. 1 + Div. 2 reminder", [div1, div2], [div1, div3], [div2]],
+  ];
+
+  it.each(grows)("queues nothing when %s", async (_name, first, second, queuedUnder) => {
+    let listed = first;
+    const { fetcher } = mockFetch({ clist: () => jsonResponse({ objects: listed }) });
+    await runTick(env, fetchedAt, fetcher);
+    expect((await runTick(env, NOW, fetcher)).queued).toBe(1);
+
+    listed = second;
+    const refresh = await runTick(env, refreshAt, fetcher);
+
+    expect(refresh).toMatchObject({ fetched: true, queued: 0 });
+    expect(await keys()).toEqual(queuedUnder.map(reminderKey));
+  });
+
+  it("records no twins when a reminder for one of the other divisions blocks the insert", async () => {
+    await seedReminder({ key: reminderKey(div1), status: "sent", attempts: 1 });
+    const result = await runTick(env, NOW, onlyContests(div1, div2, div3).fetcher);
+
+    expect(result.queued).toBe(0);
+    expect(await keys()).toEqual([reminderKey(div1)]);
+    expect(await twins()).toEqual([]);
+  });
+
+  it("records no twins when a reminder with its key exists already", async () => {
+    await seedReminder({ key: mergedKey, status: "sent", attempts: 1, created_at: isoUtc(NOW - MIN) });
+    const result = await runTick(env, NOW, onlyContests(div1, div2, div3).fetcher);
+
+    expect(result.queued).toBe(0);
+    expect(await keys()).toEqual([mergedKey]);
+    expect(await twins()).toEqual([]);
+  });
+
+  it("records no twins when a twin of an earlier reminder blocks the insert", async () => {
+    await seedTwin(reminderKey(div1), "earlier");
+    const result = await runTick(env, NOW, onlyContests(div1, div2, div3).fetcher);
+
+    expect(result.queued).toBe(0);
+    expect(await keys()).toEqual([]);
+    expect(await twins()).toEqual([{ twin_key: reminderKey(div1), reminder_key: "earlier" }]);
   });
 });
 
